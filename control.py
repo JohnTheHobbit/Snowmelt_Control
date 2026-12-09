@@ -352,9 +352,13 @@ class ControlLogic:
             logger.debug(f"Glycol at {return_temp}°F <= {setpoints.low_temp}°F - heating mode")
             
         else:
-            # In deadband - maintain current state
-            pass
-    
+            # In deadband - keep equipment as it is. If the label is left over
+            # from a sensor error or startup, derive it from the valve so it
+            # does not stay stuck until a setpoint is crossed.
+            if self.state.snowmelt_state not in (SystemState.HEATING, SystemState.BYPASS):
+                self.state.snowmelt_state = (SystemState.HEATING if bypass_valve.auto_state
+                                             else SystemState.BYPASS)
+
     def _control_dhw(self):
         """Control logic for domestic hot water system"""
         dhw_pump = self.relays.get_relay('dhw_pump')
@@ -398,8 +402,12 @@ class ControlLogic:
             logger.debug(f"DHW at {tank_temp}°F <= {setpoints.low_temp}°F - heating")
             
         else:
-            # In deadband - maintain current state
-            pass
+            # In deadband - keep the pump as it is. If the label is left over
+            # from a sensor error or startup, derive it from the pump so it
+            # does not stay stuck until a setpoint is crossed.
+            if self.state.dhw_state not in (SystemState.HEATING, SystemState.IDLE):
+                self.state.dhw_state = (SystemState.HEATING if dhw_pump.auto_state
+                                        else SystemState.IDLE)
     
     # --- Public API for setpoint updates ---
 
