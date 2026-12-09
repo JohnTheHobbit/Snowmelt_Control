@@ -558,7 +558,7 @@ Roles are cumulative: each role includes everything above it.
 - **`dry_run=true`** on any write validates the change without applying it.
 - **Hard setpoint limits** are enforced for every interface: GUI, MQTT and API.
 - **Writes are rate-limited** per token (20/min by default).
-- **Every write attempt is recorded** in `audit.db`, including denied, locked and rejected ones.
+- **Every write attempt is recorded** in `audit.db`, including denied, locked and rejected ones. An optional `X-Audit-Ref` header (1-40 characters: letters, digits, `. _ : -`), such as an issue id, is stored with each record.
 
 ### Enable it: checklist
 

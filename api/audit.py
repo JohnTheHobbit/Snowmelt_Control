@@ -25,7 +25,8 @@ CREATE TABLE IF NOT EXISTS audit_log (
     outcome   TEXT    NOT NULL,   -- applied | dry_run | rejected | denied | locked | rate_limited | error
     detail    TEXT,
     before    TEXT,
-    after     TEXT
+    after     TEXT,
+    ref       TEXT                -- caller's reference (X-Audit-Ref), e.g. an issue id
 )
 """
 
@@ -39,6 +40,9 @@ class AuditLog:
         try:
             with self._connect() as conn:
                 conn.execute(_SCHEMA)
+                cols = {r[1] for r in conn.execute("PRAGMA table_info(audit_log)")}
+                if 'ref' not in cols:  # databases created before v2.2 references
+                    conn.execute("ALTER TABLE audit_log ADD COLUMN ref TEXT")
                 conn.execute("CREATE INDEX IF NOT EXISTS audit_ts ON audit_log(ts)")
                 conn.execute("DELETE FROM audit_log WHERE ts < ?",
                              (time.time() - RETENTION_DAYS * 86400,))
@@ -58,24 +62,24 @@ class AuditLog:
 
     def record(self, principal: str, role: str, method: str, path: str,
                payload: Any, outcome: str, detail: Optional[str] = None,
-               before: Any = None, after: Any = None):
+               before: Any = None, after: Any = None, ref: Optional[str] = None):
         row = (time.time(), principal, role, method, path,
-               _dump(payload), outcome, detail, _dump(before), _dump(after))
+               _dump(payload), outcome, detail, _dump(before), _dump(after), ref)
         try:
             with self._lock, self._connect() as conn:
                 conn.execute(
                     "INSERT INTO audit_log (ts, principal, role, method, path, payload,"
-                    " outcome, detail, before, after) VALUES (?,?,?,?,?,?,?,?,?,?)", row)
+                    " outcome, detail, before, after, ref) VALUES (?,?,?,?,?,?,?,?,?,?,?)", row)
         except Exception as e:
             logger.error(f"Failed to write audit record: {e}")
         log = logger.warning if outcome == 'applied' else logger.info
         log(f"AUDIT {principal}({role}) {method} {path} -> {outcome}"
-            + (f": {detail}" if detail else ""))
+            + (f" [ref {ref}]" if ref else "") + (f": {detail}" if detail else ""))
 
     def recent(self, limit: int = 50, principal: Optional[str] = None) -> List[Dict]:
         limit = max(1, min(int(limit), 500))
         sql = ("SELECT id, ts, principal, role, method, path, payload, outcome, detail,"
-               " before, after FROM audit_log")
+               " before, after, ref FROM audit_log")
         args: list = []
         if principal:
             sql += " WHERE principal = ?"
@@ -89,7 +93,7 @@ class AuditLog:
             logger.error(f"Failed to read audit log: {e}")
             return []
         keys = ('id', 'ts', 'principal', 'role', 'method', 'path', 'payload',
-                'outcome', 'detail', 'before', 'after')
+                'outcome', 'detail', 'before', 'after', 'ref')
         out = []
         for r in rows:
             d = dict(zip(keys, r))

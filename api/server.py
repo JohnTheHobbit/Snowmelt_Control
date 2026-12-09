@@ -40,6 +40,7 @@ logger = logging.getLogger(__name__)
 PREFIX = '/api/v1'
 MAX_BODY_BYTES = 64 * 1024
 MAX_LOG_LINES = 500
+AUDIT_REF_RE = re.compile(r'[A-Za-z0-9._:-]{1,40}')
 LOG_TAIL_BYTES = 2 * 1024 * 1024
 LOG_LEVELS = ['DEBUG', 'INFO', 'WARNING', 'ERROR', 'CRITICAL']
 _LOG_LEVEL_RE = re.compile(r' - (DEBUG|INFO|WARNING|ERROR|CRITICAL) - ')
@@ -211,12 +212,17 @@ class ApiServer:
             if not isinstance(payload, dict):
                 return 400, {'error': 'bad_json', 'message': 'Body must be a JSON object'}
         dry_run = _is_true(query.get('dry_run')) or _is_true(payload.pop('dry_run', False))
+        # Optional caller reference recorded with each write (e.g. the issue id behind it)
+        ref = next((v for k, v in headers.items() if k.lower() == 'x-audit-ref'), None)
+        if ref is not None and not AUDIT_REF_RE.fullmatch(ref):
+            return 400, {'error': 'invalid', 'message':
+                         'X-Audit-Ref must be 1-40 characters: letters, digits, . _ : -'}
 
         def audit(outcome, detail=None, before=None, after=None):
             if route.write:
                 self.audit.record(principal.name, principal.role, method, path,
                                   payload or None, outcome if not (dry_run and outcome == 'applied')
-                                  else 'dry_run', detail, before, after)
+                                  else 'dry_run', detail, before, after, ref)
 
         if not principal.has(route.role):
             audit('denied', f'requires {route.role}')

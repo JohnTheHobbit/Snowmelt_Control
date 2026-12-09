@@ -232,6 +232,41 @@ class HealthAndDiagTests(ApiTestBase):
         self.assertIn('low_temp', resp['dhw_setpoints'])
 
 
+class AuditRefTests(ApiTestBase):
+    def call_ref(self, ref, body=None):
+        headers = {'Authorization': f"Bearer {TOKENS['operator']}", 'X-Audit-Ref': ref}
+        return self.api.handle('PUT', '/api/v1/setpoints/dhw', headers,
+                               json.dumps(body or {'high_temp': 130}).encode())
+
+    def test_ref_recorded(self):
+        status, _ = self.call_ref('BOYA-42')
+        self.assertEqual(status, 200)
+        self.assertEqual(self.audit.recent(1)[0]['ref'], 'BOYA-42')
+
+    def test_bad_ref_rejected_before_change(self):
+        before = self.ctl.state.dhw_setpoints.high_temp
+        status, resp = self.call_ref('BOYA 42; drop', {'high_temp': 125})
+        self.assertEqual(status, 400)
+        self.assertEqual(self.ctl.state.dhw_setpoints.high_temp, before)
+
+    def test_old_database_gets_ref_column(self):
+        import sqlite3
+        path = os.path.join(self.tmp, 'old_audit.db')
+        conn = sqlite3.connect(path)
+        conn.execute("CREATE TABLE audit_log (id INTEGER PRIMARY KEY AUTOINCREMENT, ts REAL NOT NULL,"
+                     " principal TEXT NOT NULL, role TEXT NOT NULL, method TEXT NOT NULL,"
+                     " path TEXT NOT NULL, payload TEXT, outcome TEXT NOT NULL, detail TEXT,"
+                     " before TEXT, after TEXT)")
+        conn.execute("INSERT INTO audit_log (ts, principal, role, method, path, outcome)"
+                     " VALUES (?, 'old', 'operator', 'PUT', '/x', 'applied')", (time.time(),))
+        conn.commit()
+        conn.close()
+        log = AuditLog(path)
+        log.record('new', 'operator', 'PUT', '/y', None, 'applied', ref='BOYA-1')
+        rows = log.recent(5)
+        self.assertEqual([r['ref'] for r in rows], ['BOYA-1', None])
+
+
 class LiveHttpTests(ApiTestBase):
     """Exercise the real socket server on an ephemeral port"""
 
