@@ -18,7 +18,7 @@ try:
     from mcp.shared.memory import create_connected_server_and_client_session
     import snowmelt_mcp  # noqa: E402
     HAVE_SDK = True
-except ImportError:
+except (ImportError, SystemExit):  # SDK missing, or not the 1.x line
     HAVE_SDK = False
 
 
@@ -94,7 +94,7 @@ class ToolRouterTests(unittest.TestCase):
         self.assertIn('not reachable', snowmelt_tools.ToolRouter(FakeClient(None)).instructions())
 
 
-@unittest.skipUnless(HAVE_SDK, 'mcp SDK not installed')
+@unittest.skipUnless(HAVE_SDK, 'mcp 1.x SDK not installed')
 class SdkServerTests(unittest.TestCase):
     def run_session(self, role, fn):
         server = snowmelt_mcp.build_server(snowmelt_tools.ToolRouter(FakeClient(role)))

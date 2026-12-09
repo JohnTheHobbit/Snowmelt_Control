@@ -26,24 +26,25 @@ The tools an agent sees depend on its token's role. The server calls `GET /api/v
   ```bash
   curl http://<pi-host>:8088/api/v1/ping
   ```
-- [ ] Copy the whole `agent_mcp/` folder to the Paperclip host, for example to `~/snowmelt_control/agent_mcp/`. The two `.py` files must stay together.
-- [ ] Install the SDK into a venv there (skip if done):
+- [ ] Copy the whole `agent_mcp/` folder to the Paperclip host, for example to `/opt/agents/snowmelt/agent_mcp/`. The two `.py` files must stay together.
+- [ ] Install the SDK into a venv there. The venv should be owned by the account Paperclip runs as, not root, so pip never needs `sudo`. `requirements.txt` pins the 1.x SDK; the server refuses to start on 2.x:
   ```bash
-  python3 -m venv ~/snowmelt_control/venv
-  ~/snowmelt_control/venv/bin/pip install -r ~/snowmelt_control/agent_mcp/requirements.txt
+  sudo mkdir -p /opt/agents/snowmelt && sudo chown -R "$USER": /opt/agents/snowmelt
+  python3 -m venv /opt/agents/snowmelt/venv
+  /opt/agents/snowmelt/venv/bin/pip install -r /opt/agents/snowmelt/agent_mcp/requirements.txt
   ```
 - [ ] Run the tests with that venv. The SDK tests only run where `mcp` is installed:
   ```bash
-  cd ~/snowmelt_control/tests   # copy tests/test_mcp.py here alongside agent_mcp/
-  ~/snowmelt_control/venv/bin/python -m unittest test_mcp -v
+  cd /opt/agents/snowmelt/tests   # copy tests/test_mcp.py here alongside agent_mcp/
+  /opt/agents/snowmelt/venv/bin/python -m unittest test_mcp -v
   ```
 - [ ] Register the MCP server for each agent, with that agent's token:
   ```json
   {
     "mcpServers": {
       "snowmelt": {
-        "command": "/home/<user>/snowmelt_control/venv/bin/python",
-        "args": ["/home/<user>/snowmelt_control/agent_mcp/snowmelt_mcp.py"],
+        "command": "/opt/agents/snowmelt/venv/bin/python",
+        "args": ["/opt/agents/snowmelt/agent_mcp/snowmelt_mcp.py"],
         "env": {
           "SNOWMELT_API_URL": "http://<pi-host>:8088",
           "SNOWMELT_TOKEN": "sm_..."
@@ -55,7 +56,7 @@ The tools an agent sees depend on its token's role. The server calls `GET /api/v
 - [ ] Attach `SKILL.md` to the agent as a skill. It is the system primer and diagnosis playbook.
 - [ ] Optional: test interactively:
   ```bash
-  SNOWMELT_API_URL=... SNOWMELT_TOKEN=... npx @modelcontextprotocol/inspector ~/snowmelt_control/venv/bin/python snowmelt_mcp.py
+  SNOWMELT_API_URL=... SNOWMELT_TOKEN=... npx @modelcontextprotocol/inspector /opt/agents/snowmelt/venv/bin/python snowmelt_mcp.py
   ```
 
 ## Environment

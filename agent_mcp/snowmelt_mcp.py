@@ -21,7 +21,17 @@ Run:  python snowmelt_mcp.py
 import logging
 import os
 import sys
+from importlib.metadata import PackageNotFoundError, version as _pkg_version
 from typing import Any, Dict, List, Optional
+
+try:  # written against the 1.x SDK API; 2.x changed packaging and APIs
+    _MCP_VERSION = _pkg_version('mcp')
+except PackageNotFoundError:
+    _MCP_VERSION = None
+if _MCP_VERSION is None or not _MCP_VERSION.startswith('1.'):
+    sys.stderr.write(f"snowmelt_mcp needs mcp 1.x (>=1.10), found {_MCP_VERSION or 'none'}.\n"
+                     "Fix: pip install -r requirements.txt   (pins mcp>=1.10,<2)\n")
+    sys.exit(2)
 
 import anyio
 import mcp.types as types
