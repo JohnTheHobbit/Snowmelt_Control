@@ -30,6 +30,7 @@ This control system manages:
 - **Shutdown Delay Timer**: Schedule automatic snowmelt shutdown (15-min increments, up to 24 hours)
 - **Setpoint Persistence**: User-modified setpoints are saved to disk and survive reboots (debounced to minimize SD card writes)
 - **1-Wire Self-Healing**: Automatic detection and recovery from 1-Wire bus failures — if all sensors become unresponsive, the system reloads kernel modules to restore communication without requiring a manual restart
+- **Runtime Metrics**: Tracks equipment operating hours (enabled time, heating time, bypass/idle time) for the current session, last 30 days, and calendar year — stored in a local SQLite database
 
 ### Graphical User Interface
 
@@ -73,9 +74,11 @@ This control system manages:
 ├── mqtt_integration.py     # Home Assistant MQTT integration
 ├── gui.py                  # PyQt5 touchscreen interface
 ├── setpoint_persistence.py # Saves/loads setpoints to survive reboots
+├── metrics.py              # Runtime metrics tracking (SQLite)
 ├── config.yaml             # Main configuration file
 ├── secrets.yaml            # MQTT credentials (not in git)
 ├── setpoints_state.yaml    # Persisted setpoints (auto-generated, not in git)
+├── runtime_metrics.db      # SQLite runtime hours database (auto-generated, not in git)
 ├── requirements.txt        # Python dependencies
 ├── install.sh              # Automated installation script
 ├── discover_sensors.py     # Sensor discovery utility
@@ -533,7 +536,7 @@ The system automatically creates these Home Assistant entities via MQTT discover
 
 ## GUI Features
 
-The touchscreen GUI (1024x600) provides three tabs:
+The touchscreen GUI (1024x600) provides four tabs:
 
 ### Dashboard Tab
 - **System Enable Buttons**: Toggle Snowmelt, DHW, and Eco Mode on/off
@@ -555,10 +558,17 @@ The touchscreen GUI (1024x600) provides three tabs:
 - **Restart RPi Button**: Reboot the Raspberry Pi (amber button, with confirmation dialog)
 - **Shutdown RPi Button**: Safely shutdown the Raspberry Pi (red button, with confirmation dialog)
 
+### Metrics Tab
+- **Snowmelt System**: Displays total enabled time, heating time, and bypass (idle) time
+- **DHW System**: Displays total enabled time and heating time
+- **Three time periods**: Current session (since last start), last 30 days, and this calendar year
+- Data persists across restarts in a local SQLite database (`runtime_metrics.db`)
+
 ### Key Features
 - **Non-blocking sensor reads**: Background thread reads sensors asynchronously, preventing GUI freezes
 - **1-Wire bus self-healing**: Automatically detects total sensor failure and reloads kernel modules (`w1_therm`, `w1_gpio`) to recover — up to 3 attempts before requiring manual intervention
 - **Setpoint Persistence**: Modified setpoints are automatically saved to `setpoints_state.yaml` and restored on restart
+- **Runtime Metrics**: Equipment operating hours tracked in SQLite, visible in the Metrics tab
 - **Touch-optimized controls**: Large +/- buttons for setpoint adjustment
 - Press **ESC** key to exit the application
 
@@ -730,6 +740,21 @@ cat /etc/systemd/system/snowmelt.service
 - Verify sensors are responding properly
 - Check for error loops in logs
 
+### Metrics Not Updating or Missing Data
+
+```bash
+# Verify the database exists
+ls -lh /home/pi/snowmelt_control/runtime_metrics.db
+
+# Inspect the database contents
+sqlite3 /home/pi/snowmelt_control/runtime_metrics.db "SELECT * FROM runtime_daily ORDER BY date DESC LIMIT 20;"
+
+# Check for write errors in the logs
+sudo journalctl -u snowmelt.service | grep -i metrics
+```
+
+Note: The Metrics tab only shows data for periods when the service has been running. The current session resets to zero on every restart — historical data (30 days / year) is read from the database.
+
 ---
 
 ## Quick Reference Commands
@@ -753,6 +778,9 @@ python discover_sensors.py
 
 # Test relays
 python test_relays.py --interactive
+
+# Inspect runtime metrics database
+sqlite3 /home/pi/snowmelt_control/runtime_metrics.db "SELECT * FROM runtime_daily ORDER BY date DESC LIMIT 30;"
 ```
 
 ---

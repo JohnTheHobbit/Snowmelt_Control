@@ -28,7 +28,7 @@ logger = logging.getLogger(__name__)
 # Screen dimensions for Waveshare 7" (1024x600)
 SCREEN_WIDTH = 1024
 SCREEN_HEIGHT = 600
-TAB_COUNT = 3
+TAB_COUNT = 4
 
 
 class EqualTabBar(QTabBar):
@@ -1328,6 +1328,137 @@ class SetpointsTab(QWidget):
         self.rpi_ip_value.setText(get_local_ip())
 
 
+class MetricsTab(QWidget):
+    """Runtime metrics tab.
+
+    Snowmelt section: Session | Last 30 Days | This Year
+      rows: Total Enabled, Heating, Bypass (Idle)
+
+    DHW section: Today | Last 7 Days | Last 30 Days
+      rows: Total Runtime, Cycles, Avg Runtime/Cycle
+    """
+
+    _HEADER_STYLE  = "color: #aaaacc; font-size: 13px;"
+    _LABEL_STYLE   = "color: #eaeaea; font-size: 15px;"
+    _VALUE_STYLE   = "color: #e2d96e; font-size: 15px; font-weight: bold;"
+    _SECTION_STYLE = "color: #e94560; font-size: 14px; font-weight: bold; padding-top: 4px;"
+
+    # Snowmelt display: (label_text, summary_key)
+    _SM_ROWS = [
+        ('Total Enabled', 'enabled'),
+        ('Heating',       'heating'),
+        ('Bypass (Idle)', 'bypass'),
+    ]
+    _SM_COLS = [('Session', 'session'), ('Last 30 Days', '30days'), ('This Year', 'year')]
+
+    # DHW display: (label_text, summary_key)
+    _DHW_ROWS = [
+        ('Total Runtime',    'heating'),
+        ('Cycles',           'cycles'),
+        ('Avg Runtime/Cycle','avg_per_cycle'),
+    ]
+    _DHW_COLS = [('Today', 'today'), ('Last 7 Days', '7days'), ('Last 30 Days', '30days')]
+
+    def __init__(self):
+        super().__init__()
+        # (section, row_idx, col_idx) → QLabel, where section is 'sm' or 'dhw'
+        self._value_labels: dict = {}
+        self._setup_ui()
+
+    def _make_separator(self) -> QFrame:
+        sep = QFrame()
+        sep.setFrameShape(QFrame.HLine)
+        sep.setStyleSheet("color: #3d3d5c;")
+        return sep
+
+    def _build_section(
+        self,
+        section_key: str,
+        title: str,
+        row_defs: list,
+        col_defs: list,
+    ) -> QGridLayout:
+        """Build one grid section and register value labels under section_key."""
+        grid = QGridLayout()
+        grid.setHorizontalSpacing(16)
+        grid.setVerticalSpacing(7)
+        grid.setColumnStretch(0, 3)
+        for c in range(1, len(col_defs) + 1):
+            grid.setColumnStretch(c, 2)
+
+        # Row 0: section title spanning all columns
+        title_lbl = QLabel(title)
+        title_lbl.setStyleSheet(self._SECTION_STYLE)
+        grid.addWidget(title_lbl, 0, 0, 1, len(col_defs) + 1)
+
+        # Row 1: column headers
+        for col_idx, (col_header, _) in enumerate(col_defs, start=1):
+            hdr = QLabel(col_header)
+            hdr.setStyleSheet(self._HEADER_STYLE)
+            hdr.setAlignment(Qt.AlignCenter)
+            grid.addWidget(hdr, 1, col_idx)
+
+        # Row 2: separator
+        grid.addWidget(self._make_separator(), 2, 0, 1, len(col_defs) + 1)
+
+        # Rows 3+: metric rows
+        for row_idx, (row_label, _) in enumerate(row_defs, start=3):
+            lbl = QLabel(row_label)
+            lbl.setStyleSheet(self._LABEL_STYLE)
+            grid.addWidget(lbl, row_idx, 0)
+            for col_idx, _ in enumerate(col_defs, start=1):
+                val = QLabel("—")
+                val.setStyleSheet(self._VALUE_STYLE)
+                val.setAlignment(Qt.AlignCenter)
+                grid.addWidget(val, row_idx, col_idx)
+                self._value_labels[(section_key, row_idx - 3, col_idx - 1)] = val
+
+        return grid
+
+    def _setup_ui(self):
+        outer = QVBoxLayout(self)
+        outer.setContentsMargins(16, 10, 16, 10)
+        outer.setSpacing(10)
+
+        outer.addLayout(
+            self._build_section('sm', 'SNOWMELT SYSTEM', self._SM_ROWS, self._SM_COLS)
+        )
+        outer.addWidget(self._make_separator())
+        outer.addLayout(
+            self._build_section('dhw', 'DHW SYSTEM', self._DHW_ROWS, self._DHW_COLS)
+        )
+        outer.addStretch()
+
+    def update_display(self, summary: dict):
+        """Refresh all value labels.
+
+        summary format (from MetricsTracker.get_formatted_summary):
+        {
+          'snowmelt': {'session': {field: str}, '30days': {...}, 'year': {...}},
+          'dhw':      {'today':   {field: str}, '7days':  {...}, '30days': {...}},
+        }
+        """
+        if not summary:
+            return
+
+        for (section, row_idx, col_idx), lbl in self._value_labels.items():
+            if section == 'sm':
+                period_key = self._SM_COLS[col_idx][1]
+                field_key  = self._SM_ROWS[row_idx][1]
+                try:
+                    text = summary['snowmelt'][period_key][field_key]
+                except (KeyError, TypeError):
+                    text = "—"
+            else:  # dhw
+                period_key = self._DHW_COLS[col_idx][1]
+                field_key  = self._DHW_ROWS[row_idx][1]
+                try:
+                    text = summary['dhw'][period_key][field_key]
+                except (KeyError, TypeError):
+                    text = "—"
+            lbl.setText(text)
+
+
 class MainWindow(QMainWindow):
     """Main application window - fullscreen kiosk mode"""
 
@@ -1371,10 +1502,12 @@ class MainWindow(QMainWindow):
         self.dashboard_tab = DashboardTab(self.control)
         self.equipment_tab = EquipmentTab(self.control)
         self.setpoints_tab = SetpointsTab(self.control)
-        
+        self.metrics_tab   = MetricsTab()
+
         self.tabs.addTab(self.dashboard_tab, "Dashboard")
         self.tabs.addTab(self.equipment_tab, "Equipment")
         self.tabs.addTab(self.setpoints_tab, "Settings")
+        self.tabs.addTab(self.metrics_tab,   "Metrics")
         
         layout.addWidget(self.tabs)
     
@@ -1526,6 +1659,9 @@ class MainWindow(QMainWindow):
 
             if self.tabs.currentWidget() != self.setpoints_tab:
                 self.setpoints_tab.update_display(state)
+
+            if self.tabs.currentWidget() == self.metrics_tab:
+                self.metrics_tab.update_display(self.control.get_metrics_summary())
 
             # Update connectivity status indicators
             net_connected = get_network_status()

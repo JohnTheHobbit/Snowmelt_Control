@@ -5,6 +5,7 @@ Implements the control algorithms for snowmelt and DHW systems
 
 import logging
 from datetime import datetime, time as dtime, timedelta
+from pathlib import Path
 from typing import Dict, Optional, Callable
 from dataclasses import dataclass, field
 from threading import Lock, RLock
@@ -14,6 +15,7 @@ from copy import deepcopy
 from sensors import SensorManager, SensorReading
 from relays import RelayManager, EquipmentMode
 from setpoint_persistence import SetpointPersistence, PersistedSetpoints
+from metrics import MetricsTracker
 
 logger = logging.getLogger(__name__)
 
@@ -90,6 +92,11 @@ class ControlLogic:
         self._on_state_change: Optional[Callable] = None
         # Setpoint persistence
         self._persistence = persistence
+
+        # Runtime metrics — database stored alongside the application files
+        _db_path = str(Path(__file__).parent / 'runtime_metrics.db')
+        self._metrics = MetricsTracker(_db_path)
+        self._last_update_time: Optional[datetime] = None
 
         # Load initial setpoints from config (and persistence if available)
         self._load_setpoints(setpoint_config, eco_config)
@@ -208,6 +215,8 @@ class ControlLogic:
 
     def update(self):
         """Main control loop update - call periodically"""
+        now = datetime.now()
+
         # Read sensors outside lock (non-blocking now)
         readings = self.sensors.read_all()
 
@@ -224,6 +233,19 @@ class ControlLogic:
             # Run control logic
             self._control_snowmelt()
             self._control_dhw()
+
+            # Record runtime metrics for elapsed interval
+            if self._last_update_time is not None:
+                elapsed = (now - self._last_update_time).total_seconds()
+                self._metrics.record_interval(
+                    'snowmelt', self.state.snowmelt_state,
+                    self.state.snowmelt_enabled, elapsed
+                )
+                self._metrics.record_interval(
+                    'dhw', self.state.dhw_state,
+                    self.state.dhw_enabled, elapsed
+                )
+            self._last_update_time = now
 
             # Notify listeners
             self._notify_state_change()
@@ -448,8 +470,13 @@ class ControlLogic:
         with self._state_lock:
             return deepcopy(self.state)
 
+    def get_metrics_summary(self) -> Dict:
+        """Return formatted runtime metrics for all periods (non-blocking)."""
+        return self._metrics.get_formatted_summary()
+
     def shutdown(self):
-        """Shutdown control logic, saving any pending setpoints"""
+        """Shutdown control logic, saving any pending setpoints and metrics"""
         if self._persistence:
             self._persistence.shutdown()
+        self._metrics.flush()
         logger.info("Control logic shutdown complete")
