@@ -539,7 +539,7 @@ Setpoint changes from Home Assistant are checked against the same hard limits as
 
 ## AI Agent & Automation API
 
-The controller exposes a role-scoped REST API at `http://<pi>:8088/api/v1` so AI agents and scripts can inspect and diagnose the system. It is built on the Python standard library, so it adds no dependencies. An MCP server for agent frameworks such as Paperclip lives in [agent_mcp/](agent_mcp/README.md).
+The controller exposes a role-scoped REST API at `http://<pi>:8088/api/v1` so AI agents and scripts can inspect and diagnose the system. It is built on the Python standard library, so it adds no dependencies. An MCP server for agent frameworks such as Paperclip lives in [agent_mcp/](agent_mcp/README.md). It is built on the official MCP Python SDK and runs on the agent host, not the Pi.
 
 ### Roles
 
