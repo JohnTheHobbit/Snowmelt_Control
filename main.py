@@ -24,6 +24,8 @@ from relays import RelayManager, EquipmentMode
 from control import ControlLogic
 from mqtt_integration import MQTTIntegration
 from setpoint_persistence import SetpointPersistence
+from version import __version__
+import limits
 
 # Global references for cleanup
 app = None
@@ -164,8 +166,11 @@ def main():
     setup_logging(log_level, log_file)
     
     logger.info("=" * 60)
-    logger.info("Snowmelt Control System Starting")
+    logger.info(f"Snowmelt Control System {__version__} Starting")
     logger.info("=" * 60)
+
+    # Apply any setpoint limit overrides before GUI/MQTT read them
+    limits.load_overrides(config.get('limits'))
     
     # Register signal handlers
     signal.signal(signal.SIGINT, signal_handler)

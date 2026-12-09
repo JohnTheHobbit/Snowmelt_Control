@@ -22,6 +22,7 @@ from PyQt5.QtGui import QFont, QPainter
 
 from relays import EquipmentMode, RelayState
 from control import ControlLogic, ControlState, SystemState
+import limits
 
 logger = logging.getLogger(__name__)
 
@@ -611,6 +612,12 @@ class TouchDurationInput(QFrame):
         self._update_display()
 
 
+def _spin(limit_name: str) -> "TouchSpinBox":
+    """Create a TouchSpinBox using the shared bounds from limits.py"""
+    lim = limits.get(limit_name)
+    return TouchSpinBox(lim.min, lim.max, " °F", lim.step)
+
+
 class EquipmentControl(QFrame):
     """Custom widget for controlling equipment with mode selection"""
     
@@ -1037,7 +1044,7 @@ class SetpointsTab(QWidget):
         high_label = QLabel("High:")
         high_label.setFixedWidth(50)
         high_label.setStyleSheet("font-size: 14px;")
-        self.glycol_high = TouchSpinBox(50, 90, " °F", 5.0)
+        self.glycol_high = _spin('glycol_high')
         self.glycol_high.valueChanged.connect(self._on_glycol_changed)
         high_row.addWidget(high_label)
         high_row.addWidget(self.glycol_high)
@@ -1048,7 +1055,7 @@ class SetpointsTab(QWidget):
         delta_label = QLabel("Delta:")
         delta_label.setFixedWidth(45)
         delta_label.setStyleSheet("font-size: 13px;")
-        self.glycol_delta = TouchSpinBox(5, 30, " °F", 1.0)
+        self.glycol_delta = _spin('glycol_delta')
         self.glycol_delta.valueChanged.connect(self._on_glycol_changed)
         delta_row.addWidget(delta_label)
         delta_row.addWidget(self.glycol_delta)
@@ -1076,7 +1083,7 @@ class SetpointsTab(QWidget):
         high_label = QLabel("High:")
         high_label.setFixedWidth(50)
         high_label.setStyleSheet("font-size: 14px;")
-        self.dhw_high = TouchSpinBox(100, 160, " °F", 5.0)
+        self.dhw_high = _spin('dhw_high')
         self.dhw_high.valueChanged.connect(self._on_dhw_changed)
         high_row.addWidget(high_label)
         high_row.addWidget(self.dhw_high)
@@ -1087,7 +1094,7 @@ class SetpointsTab(QWidget):
         delta_label = QLabel("Delta:")
         delta_label.setFixedWidth(45)
         delta_label.setStyleSheet("font-size: 13px;")
-        self.dhw_delta = TouchSpinBox(5, 20, " °F", 1.0)
+        self.dhw_delta = _spin('dhw_delta')
         self.dhw_delta.valueChanged.connect(self._on_dhw_changed)
         delta_row.addWidget(delta_label)
         delta_row.addWidget(self.dhw_delta)
@@ -1213,7 +1220,7 @@ class SetpointsTab(QWidget):
         high_label = QLabel("High:")
         high_label.setFixedWidth(45)
         high_label.setStyleSheet("font-size: 13px;")
-        self.eco_high = TouchSpinBox(100, 130, " °F", 1.0)
+        self.eco_high = _spin('eco_high')
         self.eco_high.valueChanged.connect(self._on_eco_changed)
         high_row.addWidget(high_label)
         high_row.addWidget(self.eco_high)
@@ -1224,7 +1231,7 @@ class SetpointsTab(QWidget):
         delta_label = QLabel("Delta:")
         delta_label.setFixedWidth(45)
         delta_label.setStyleSheet("font-size: 13px;")
-        self.eco_delta = TouchSpinBox(5, 25, " °F", 1.0)
+        self.eco_delta = _spin('eco_delta')
         self.eco_delta.valueChanged.connect(self._on_eco_changed)
         delta_row.addWidget(delta_label)
         delta_row.addWidget(self.eco_delta)

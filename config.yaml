@@ -59,6 +59,16 @@ setpoints:
     high_temp: 115.0          # Eco mode DHW high setpoint
     delta_t: 15.0             # Eco mode delta
 
+# Setpoint hard limits (°F) - enforced for GUI, MQTT and agent API.
+# Defaults live in limits.py; uncomment to override.
+# limits:
+#   glycol_high:  {min: 50,  max: 90,  step: 5}
+#   glycol_delta: {min: 5,   max: 30,  step: 1}
+#   dhw_high:     {min: 100, max: 160, step: 5}
+#   dhw_delta:    {min: 5,   max: 20,  step: 1}
+#   eco_high:     {min: 100, max: 130, step: 1}
+#   eco_delta:    {min: 5,   max: 25,  step: 1}
+
 # Eco Mode Schedule (24-hour clock)
 eco_schedule:
   enabled: true

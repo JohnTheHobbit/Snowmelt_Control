@@ -14,6 +14,8 @@ import paho.mqtt.client as mqtt
 
 from relays import EquipmentMode, RelayState
 from control import ControlState, ControlLogic
+from version import __version__
+import limits
 
 logger = logging.getLogger(__name__)
 
@@ -162,28 +164,58 @@ class MQTTIntegration:
         else:
             logger.warning(f"Unknown system: {system_name}")
     
+    def _apply_setpoint(self, group: str, high_temp: float, delta_t: float):
+        """Route a setpoint pair to the matching control setter"""
+        setter = {
+            'glycol': self.control.set_glycol_setpoints,
+            'dhw': self.control.set_dhw_setpoints,
+            'eco': self.control.set_eco_setpoints,
+        }[group]
+        setter(high_temp, delta_t)
+
     def _handle_setpoint_command(self, setpoint_name: str, payload: str):
-        """Handle setpoint change command"""
+        """Handle setpoint change command.
+
+        Accepts two forms:
+          snowmelt/setpoint/{glycol|dhw|eco}/set  JSON {"high_temp": .., "delta_t": ..}
+          snowmelt/setpoint/eco_schedule/set      JSON {"start": "HH:MM", "end": "HH:MM"}
+          snowmelt/setpoint/{group}_{high|delta}/set  plain number (HA number entities)
+        Out-of-range values are rejected by ControlLogic (ValueError).
+        """
         try:
+            # Per-field topics published by Home Assistant number entities
+            if '_' in setpoint_name and setpoint_name.rsplit('_', 1)[1] in ('high', 'delta') \
+                    and setpoint_name.rsplit('_', 1)[0] in limits.SETPOINT_GROUPS:
+                group, field = setpoint_name.rsplit('_', 1)
+                value = float(payload.strip())
+                current = getattr(self.control.get_state(), f'{group}_setpoints')
+                high = value if field == 'high' else current.high_temp
+                delta = value if field == 'delta' else current.delta_t
+                self._apply_setpoint(group, high, delta)
+                return
+
             data = json.loads(payload)
-            high_temp = float(data.get('high_temp', data.get('high', 0)))
-            delta_t = float(data.get('delta_t', data.get('delta', 0)))
-            
-            if setpoint_name == 'glycol':
-                self.control.set_glycol_setpoints(high_temp, delta_t)
-            elif setpoint_name == 'dhw':
-                self.control.set_dhw_setpoints(high_temp, delta_t)
-            elif setpoint_name == 'eco':
-                self.control.set_eco_setpoints(high_temp, delta_t)
+            if not isinstance(data, dict):
+                raise ValueError(f"Expected JSON object, got {payload!r}")
+
+            if setpoint_name in limits.SETPOINT_GROUPS:
+                current = getattr(self.control.get_state(), f'{setpoint_name}_setpoints')
+                high_temp = float(data.get('high_temp', data.get('high', current.high_temp)))
+                delta_t = float(data.get('delta_t', data.get('delta', current.delta_t)))
+                self._apply_setpoint(setpoint_name, high_temp, delta_t)
             elif setpoint_name == 'eco_schedule':
-                start = data.get('start', '22:00')
-                end = data.get('end', '06:00')
+                state = self.control.get_state()
+                start = data.get('start', state.eco_start)
+                end = data.get('end', state.eco_end)
                 self.control.set_eco_schedule(start, end)
             else:
                 logger.warning(f"Unknown setpoint: {setpoint_name}")
-                
-        except (json.JSONDecodeError, ValueError) as e:
-            logger.error(f"Invalid setpoint payload: {e}")
+
+        except (json.JSONDecodeError, ValueError, TypeError) as e:
+            logger.error(f"Rejected setpoint command {setpoint_name}={payload!r}: {e}")
+        finally:
+            # Re-publish so HA reverts a rejected value to the real one
+            self._last_states.clear()
     
     def _publish_discovery(self):
         """Publish Home Assistant MQTT discovery configurations"""
@@ -192,7 +224,7 @@ class MQTTIntegration:
             "name": "Snowmelt Control System",
             "model": "RPi Snowmelt Controller",
             "manufacturer": "John Boyd",
-            "sw_version": "1.0.0"
+            "sw_version": __version__
         }
         
         # Temperature sensors
@@ -290,15 +322,17 @@ class MQTTIntegration:
         
         # Number inputs for setpoints
         setpoints = [
-            ("glycol_high", "Glycol High Setpoint", 50, 90, 5),
-            ("glycol_delta", "Glycol Delta T", 5, 30, 1),
-            ("dhw_high", "DHW High Setpoint", 100, 140, 5),
-            ("dhw_delta", "DHW Delta T", 5, 20, 1),
-            ("eco_high", "Eco High Setpoint", 100, 130, 5),
-            ("eco_delta", "Eco Delta T", 5, 25, 1),
+            ("glycol_high", "Glycol High Setpoint"),
+            ("glycol_delta", "Glycol Delta T"),
+            ("dhw_high", "DHW High Setpoint"),
+            ("dhw_delta", "DHW Delta T"),
+            ("eco_high", "Eco High Setpoint"),
+            ("eco_delta", "Eco Delta T"),
         ]
-        
-        for sp_id, name, min_val, max_val, step in setpoints:
+
+        for sp_id, name in setpoints:
+            lim = limits.get(sp_id)
+            min_val, max_val, step = lim.min, lim.max, lim.step
             number_config = {
                 "name": name,
                 "unique_id": f"snowmelt_{sp_id}",

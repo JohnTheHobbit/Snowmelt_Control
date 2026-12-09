@@ -16,6 +16,7 @@ from sensors import SensorManager, SensorReading
 from relays import RelayManager, EquipmentMode
 from setpoint_persistence import SetpointPersistence, PersistedSetpoints
 from metrics import MetricsTracker
+import limits
 
 logger = logging.getLogger(__name__)
 
@@ -265,7 +266,7 @@ class ControlLogic:
         self.state.dhw_tank_temp = get_temp('dhw_tank')
         
         # Calculate heat exchanger delta T
-        if self.state.hx_in_temp and self.state.hx_out_temp:
+        if self.state.hx_in_temp is not None and self.state.hx_out_temp is not None:
             self.state.hx_delta_t = round(
                 self.state.hx_in_temp - self.state.hx_out_temp, 2
             )
@@ -387,7 +388,9 @@ class ControlLogic:
             self._notify_state_change()
 
     def set_glycol_setpoints(self, high_temp: float, delta_t: float):
-        """Update glycol temperature setpoints"""
+        """Update glycol temperature setpoints (raises ValueError if out of bounds)"""
+        limits.validate_setpoint('glycol', high_temp, delta_t)
+        high_temp, delta_t = float(high_temp), float(delta_t)
         with self._state_lock:
             self.state.glycol_setpoints = Setpoints(high_temp, delta_t)
             logger.info(f"Glycol setpoints: high={high_temp}°F, delta={delta_t}°F")
@@ -395,7 +398,9 @@ class ControlLogic:
             self._notify_state_change()
 
     def set_dhw_setpoints(self, high_temp: float, delta_t: float):
-        """Update DHW temperature setpoints"""
+        """Update DHW temperature setpoints (raises ValueError if out of bounds)"""
+        limits.validate_setpoint('dhw', high_temp, delta_t)
+        high_temp, delta_t = float(high_temp), float(delta_t)
         with self._state_lock:
             self.state.dhw_setpoints = Setpoints(high_temp, delta_t)
             logger.info(f"DHW setpoints: high={high_temp}°F, delta={delta_t}°F")
@@ -403,7 +408,9 @@ class ControlLogic:
             self._notify_state_change()
 
     def set_eco_setpoints(self, high_temp: float, delta_t: float):
-        """Update eco mode setpoints"""
+        """Update eco mode setpoints (raises ValueError if out of bounds)"""
+        limits.validate_setpoint('eco', high_temp, delta_t)
+        high_temp, delta_t = float(high_temp), float(delta_t)
         with self._state_lock:
             self.state.eco_setpoints = Setpoints(high_temp, delta_t)
             logger.info(f"Eco setpoints: high={high_temp}°F, delta={delta_t}°F")
@@ -411,7 +418,9 @@ class ControlLogic:
             self._notify_state_change()
 
     def set_eco_schedule(self, start_time: str, end_time: str):
-        """Update eco mode schedule (24-hour format HH:MM)"""
+        """Update eco mode schedule (24-hour format HH:MM; raises ValueError)"""
+        limits.validate_hhmm(start_time)
+        limits.validate_hhmm(end_time)
         with self._state_lock:
             self.state.eco_start = start_time
             self.state.eco_end = end_time
