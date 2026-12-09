@@ -152,9 +152,9 @@ class ApiServer:
               f'Tail application log. Query: lines (<= {MAX_LOG_LINES}), level, contains'),
             R('GET', '/audit', 'diagnostician', self._get_audit, False,
               'Recent API write attempts. Query: limit, principal'),
-            R('POST', '/sensors/bus-reset', 'diagnostician', self._post_bus_reset, True,
+            # operator (diagnostician is strictly read-only: every write starts here)
+            R('POST', '/sensors/bus-reset', 'operator', self._post_bus_reset, True,
               'Queue a 1-Wire bus reset (kernel module reload). Rate limited.'),
-            # operator
             R('PUT', '/systems/{system}', 'operator', self._put_system, True,
               'Enable/disable snowmelt, dhw or eco', {'enabled': True}),
             R('PUT', '/setpoints/{group}', 'operator', self._put_setpoint, True,

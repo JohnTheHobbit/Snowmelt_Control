@@ -88,7 +88,7 @@ TOOLS: List[ToolSpec] = [
              _schema({'limit': {'type': 'integer', 'minimum': 1, 'maximum': 500, 'default': 50},
                       'principal': {'type': 'string', 'description': 'Filter by token name'}}),
              'GET', '/audit', 'query'),
-    ToolSpec('reset_sensor_bus', 'diagnostician',
+    ToolSpec('reset_sensor_bus', 'operator',
              'Reload the 1-Wire kernel modules to recover failed temperature sensors. '
              'Rate limited (5 min cooldown). Use when get_diagnostics shows all sensors failing.',
              _schema({'dry_run': DRY_RUN}), 'POST', '/sensors/bus-reset', 'body'),

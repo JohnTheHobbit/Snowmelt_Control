@@ -25,9 +25,9 @@ ROLES: List[str] = ['observer', 'diagnostician', 'operator', 'maintainer']
 
 ROLE_DESCRIPTIONS: Dict[str, str] = {
     'observer': 'Read-only: health, state, sensors, relays, setpoints, metrics.',
-    'diagnostician': 'Observer + diagnostics, log tail, audit log, 1-Wire bus reset.',
+    'diagnostician': 'Observer + diagnostics, log tail, audit log. Read-only.',
     'operator': 'Diagnostician + enable/disable systems, setpoints (within limits), '
-                'eco schedule, shutdown timer.',
+                'eco schedule, shutdown timer, 1-Wire bus reset.',
     'maintainer': 'Operator + timed manual relay overrides and service restart.',
 }
 

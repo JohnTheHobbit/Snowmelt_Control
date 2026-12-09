@@ -548,8 +548,8 @@ Roles are cumulative: each role includes everything above it.
 | Role | Can do |
 |---|---|
 | observer | Read `health`, `state`, `sensors`, `relays`, `setpoints`, `metrics`, `limits` |
-| diagnostician | Read `diagnostics` (fault counters, 1-Wire bus, MQTT, host vitals), `logs`, `audit`; queue a 1-Wire bus reset |
-| operator | Enable/disable systems; change setpoints within limits; set the eco schedule; set the shutdown timer |
+| diagnostician | Read `diagnostics` (fault counters, 1-Wire bus, MQTT, host vitals), `logs`, `audit`. Read-only: no writes |
+| operator | Enable/disable systems; change setpoints within limits; set the eco schedule; set the shutdown timer; queue a 1-Wire bus reset |
 | maintainer | Timed relay overrides (`ttl_minutes` ≤ 30, then auto-revert); restart the service. Reboot and shutdown are never exposed |
 
 ### Safety guardrails

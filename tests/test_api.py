@@ -32,7 +32,7 @@ MATRIX = [
     ('GET', '/api/v1/diagnostics', None, 'diagnostician'),
     ('GET', '/api/v1/logs?lines=5', None, 'diagnostician'),
     ('GET', '/api/v1/audit', None, 'diagnostician'),
-    ('POST', '/api/v1/sensors/bus-reset?dry_run=true', None, 'diagnostician'),
+    ('POST', '/api/v1/sensors/bus-reset?dry_run=true', None, 'operator'),
     ('PUT', '/api/v1/systems/snowmelt', {'enabled': True, 'dry_run': True}, 'operator'),
     ('PUT', '/api/v1/setpoints/dhw', {'high_temp': 130, 'dry_run': True}, 'operator'),
     ('PUT', '/api/v1/eco-schedule', {'start': '22:00', 'dry_run': True}, 'operator'),
@@ -222,7 +222,7 @@ class HealthAndDiagTests(ApiTestBase):
         self.assertEqual(len(resp['lines']), 1)
 
     def test_bus_reset_queues(self):
-        status, resp = self.call('POST', '/api/v1/sensors/bus-reset', role='diagnostician')
+        status, resp = self.call('POST', '/api/v1/sensors/bus-reset', role='operator')
         self.assertEqual(status, 202, resp)
 
     def test_state_serializes(self):

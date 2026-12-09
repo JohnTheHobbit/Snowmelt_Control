@@ -34,8 +34,8 @@ Your token determines which tools you have.
 | Role | Tools |
 |---|---|
 | observer | `get_health`, `get_state`, `get_sensors`, `get_relays`, `get_setpoints`, `get_metrics`, `describe_api` |
-| diagnostician | Observer tools plus `get_diagnostics`, `tail_logs`, `get_audit` and `reset_sensor_bus` |
-| operator | Diagnostician tools plus `set_system_enabled`, `set_setpoint`, `set_eco_schedule`, `start_shutdown_timer` and `cancel_shutdown_timer` |
+| diagnostician | Observer tools plus `get_diagnostics`, `tail_logs` and `get_audit`. Read-only |
+| operator | Diagnostician tools plus `set_system_enabled`, `set_setpoint`, `set_eco_schedule`, `start_shutdown_timer`, `cancel_shutdown_timer` and `reset_sensor_bus` |
 | maintainer | Operator tools plus `override_relay` (always time-limited) and `restart_service` |
 
 ## Rules of engagement
@@ -55,7 +55,7 @@ Your token determines which tools you have.
 | Health code | Meaning | Next steps |
 |---|---|---|
 | `sensor_invalid` / `sensor_stale` | One probe isn't reading | `get_diagnostics`: check that sensor's `last_error`, `consecutive_failures` and `device_present`. `device_present: false` means a wiring or probe fault, so escalate. A CRC error is intermittent noise; watch it. |
-| `all_sensors_failing` | Whole 1-Wire bus down | The controller self-heals with up to 3 bus resets. If the problem persists, a diagnostician may call `reset_sensor_bus` once (there is a 5 min cooldown). |
+| `all_sensors_failing` | Whole 1-Wire bus down | The controller self-heals with up to 3 bus resets. If the problem persists, an operator may call `reset_sensor_bus` once (there is a 5 min cooldown). |
 | `onewire_reset_exhausted` | Auto-recovery gave up | Try `reset_sensor_bus` once. If it fails, escalate: a power cycle or wiring check is needed. |
 | `snowmelt_error` / `dhw_error` | System in safe mode (critical sensor lost) | Fix the sensor issue first. The system recovers automatically. |
 | `control_loop_stale` / `control_loop_not_running` | Control software is hung | `tail_logs level=ERROR`. A maintainer may `restart_service`. Escalate if it recurs. |

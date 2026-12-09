@@ -5,13 +5,14 @@ Generate an agent API token.
 Usage:
     python scripts/make_token.py <name> <role>          print the entry to paste
     python scripts/make_token.py <name> <role> --add    also add it to secrets.yaml
+    python scripts/make_token.py --remove <name>        revoke: delete it from secrets.yaml
 
 Roles: observer, diagnostician, operator, maintainer
 
 Prints the plaintext token ONCE (give it to the agent, e.g. as the
 SNOWMELT_TOKEN env var on the Paperclip host). Only the SHA-256 hash is
-stored on the Pi. With --add, secrets.yaml (next to main.py) is backed up
-and the hash entry is added; restart the service to load it.
+stored on the Pi. With --add or --remove, secrets.yaml (next to main.py) is
+backed up first; restart the service to apply the change.
 """
 
 import hashlib
@@ -40,13 +41,7 @@ def add_to_secrets(path: Path, name: str, role: str, digest: str):
                          f"pick another name or remove the old entry first")
 
     if path.exists():
-        stamp, n = time.strftime('%Y%m%d-%H%M%S'), 0
-        backup = path.with_name(f'{path.name}.bak-{stamp}')
-        while backup.exists():
-            n += 1
-            backup = path.with_name(f'{path.name}.bak-{stamp}-{n}')
-        shutil.copy2(path, backup)
-        print(f'Backed up {path.name} to {backup.name}')
+        _backup(path)
 
     entry = {'name': name, 'role': role, 'sha256': digest}
     if 'api' not in data:
@@ -65,15 +60,53 @@ def add_to_secrets(path: Path, name: str, role: str, digest: str):
     # Check the result parses and contains the entry before replacing the file
     check = yaml.safe_load(new_text)
     assert entry in check['api']['tokens']
-    tmp = path.with_name(path.name + '.tmp')
-    tmp.write_text(new_text, encoding='utf-8')
-    os.chmod(tmp, 0o600)
-    os.replace(tmp, path)
+    _write(path, new_text)
     print(f"Added token '{name}' ({role}) to {path}")
     print('Restart the service to load it:  sudo systemctl restart snowmelt.service')
 
 
+def remove_from_secrets(path: Path, name: str):
+    import yaml
+    if not path.exists():
+        raise SystemExit(f'{path} not found')
+    data = yaml.safe_load(path.read_text(encoding='utf-8')) or {}
+    tokens = ((data.get('api') or {}).get('tokens')) or []
+    kept = [t for t in tokens if not (isinstance(t, dict) and t.get('name') == name)]
+    if len(kept) == len(tokens):
+        names = [t.get('name') for t in tokens if isinstance(t, dict)]
+        raise SystemExit(f"No token named '{name}' in {path}. Tokens: {names}")
+    _backup(path)
+    data['api']['tokens'] = kept
+    # Rewritten with PyYAML: comments are not preserved (the backup keeps them)
+    _write(path, yaml.safe_dump(data, sort_keys=False, default_flow_style=False))
+    print(f"Removed token '{name}' from {path} ({len(kept)} left)")
+    print('Restart the service to apply:  sudo systemctl restart snowmelt.service')
+
+
+def _backup(path: Path):
+    stamp, n = time.strftime('%Y%m%d-%H%M%S'), 0
+    backup = path.with_name(f'{path.name}.bak-{stamp}')
+    while backup.exists():
+        n += 1
+        backup = path.with_name(f'{path.name}.bak-{stamp}-{n}')
+    shutil.copy2(path, backup)
+    print(f'Backed up {path.name} to {backup.name}')
+
+
+def _write(path: Path, text: str):
+    tmp = path.with_name(path.name + '.tmp')
+    tmp.write_text(text, encoding='utf-8')
+    os.chmod(tmp, 0o600)
+    os.replace(tmp, path)
+
+
 def main():
+    if sys.argv[1:2] == ['--remove']:
+        if len(sys.argv) != 3:
+            print(__doc__)
+            sys.exit(1)
+        remove_from_secrets(SECRETS_PATH, sys.argv[2])
+        return
     args = [a for a in sys.argv[1:] if a != '--add']
     add = '--add' in sys.argv[1:]
     if len(args) != 2 or args[1] not in ROLES:
