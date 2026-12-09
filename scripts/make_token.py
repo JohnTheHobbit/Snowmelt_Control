@@ -3,38 +3,98 @@
 Generate an agent API token.
 
 Usage:
-    python scripts/make_token.py <name> <role>
+    python scripts/make_token.py <name> <role>          print the entry to paste
+    python scripts/make_token.py <name> <role> --add    also add it to secrets.yaml
 
 Roles: observer, diagnostician, operator, maintainer
 
 Prints the plaintext token ONCE (give it to the agent, e.g. as the
-SNOWMELT_TOKEN env var on the Paperclip host) and the YAML entry to add
-under api.tokens in secrets.yaml. Only the SHA-256 hash is stored on the Pi.
+SNOWMELT_TOKEN env var on the Paperclip host). Only the SHA-256 hash is
+stored on the Pi. With --add, secrets.yaml (next to main.py) is backed up
+and the hash entry is added; restart the service to load it.
 """
 
 import hashlib
+import os
 import re
 import secrets
+import shutil
 import sys
+import time
+from pathlib import Path
 
 ROLES = ['observer', 'diagnostician', 'operator', 'maintainer']
+SECRETS_PATH = Path(__file__).resolve().parent.parent / 'secrets.yaml'
+
+
+def add_to_secrets(path: Path, name: str, role: str, digest: str):
+    import yaml
+    text = path.read_text(encoding='utf-8') if path.exists() else ''
+    data = yaml.safe_load(text) or {}
+    if not isinstance(data, dict):
+        raise SystemExit(f'{path} is not a YAML mapping; add the entry by hand')
+    api = data.get('api') or {}
+    tokens = api.get('tokens') or []
+    if any(isinstance(t, dict) and t.get('name') == name for t in tokens):
+        raise SystemExit(f"A token named '{name}' already exists in {path}; "
+                         f"pick another name or remove the old entry first")
+
+    if path.exists():
+        stamp, n = time.strftime('%Y%m%d-%H%M%S'), 0
+        backup = path.with_name(f'{path.name}.bak-{stamp}')
+        while backup.exists():
+            n += 1
+            backup = path.with_name(f'{path.name}.bak-{stamp}-{n}')
+        shutil.copy2(path, backup)
+        print(f'Backed up {path.name} to {backup.name}')
+
+    entry = {'name': name, 'role': role, 'sha256': digest}
+    if 'api' not in data:
+        # Append a new section, leaving the rest of the file (and comments) untouched
+        block = ('\n# Agent API tokens (SHA-256 hashes only) - scripts/make_token.py\n'
+                 'api:\n  tokens:\n'
+                 f'    - name: {name}\n      role: {role}\n      sha256: "{digest}"\n')
+        new_text = text.rstrip('\n') + '\n' + block if text else block.lstrip('\n')
+    else:
+        # Existing api section: rewrite the file (comments are not preserved;
+        # the backup above keeps the original)
+        api['tokens'] = tokens + [entry]
+        data['api'] = api
+        new_text = yaml.safe_dump(data, sort_keys=False, default_flow_style=False)
+
+    # Check the result parses and contains the entry before replacing the file
+    check = yaml.safe_load(new_text)
+    assert entry in check['api']['tokens']
+    tmp = path.with_name(path.name + '.tmp')
+    tmp.write_text(new_text, encoding='utf-8')
+    os.chmod(tmp, 0o600)
+    os.replace(tmp, path)
+    print(f"Added token '{name}' ({role}) to {path}")
+    print('Restart the service to load it:  sudo systemctl restart snowmelt.service')
 
 
 def main():
-    if len(sys.argv) != 3 or sys.argv[2] not in ROLES:
+    args = [a for a in sys.argv[1:] if a != '--add']
+    add = '--add' in sys.argv[1:]
+    if len(args) != 2 or args[1] not in ROLES:
         print(__doc__)
         sys.exit(1)
-    name, role = sys.argv[1], sys.argv[2]
+    name, role = args
     if not re.fullmatch(r'[A-Za-z0-9_.-]{1,64}', name):
         print("Name may only contain letters, digits, '.', '_' and '-'")
         sys.exit(1)
     token = 'sm_' + secrets.token_urlsafe(32)
     digest = hashlib.sha256(token.encode('utf-8')).hexdigest()
+
+    if add:
+        add_to_secrets(SECRETS_PATH, name, role, digest)
+        print()
     print(f"Token for '{name}' ({role}) - store it now, it is not saved anywhere:\n")
     print(f"    {token}\n")
-    print("Add to secrets.yaml on the Pi:\n")
-    print("api:\n  tokens:")
-    print(f"    - name: {name}\n      role: {role}\n      sha256: \"{digest}\"")
+    if not add:
+        print("Add to secrets.yaml on the Pi:\n")
+        print("api:\n  tokens:")
+        print(f"    - name: {name}\n      role: {role}\n      sha256: \"{digest}\"")
 
 
 if __name__ == '__main__':
