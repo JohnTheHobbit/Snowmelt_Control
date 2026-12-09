@@ -30,6 +30,7 @@ class PersistedSetpoints:
     eco_delta_t: float
     eco_start: str
     eco_end: str
+    remote_locked: bool = False  # GUI lockout of agent/API writes
 
     def to_dict(self) -> Dict:
         return asdict(self)
@@ -44,7 +45,8 @@ class PersistedSetpoints:
             eco_high_temp=float(data.get('eco_high_temp', 115.0)),
             eco_delta_t=float(data.get('eco_delta_t', 15.0)),
             eco_start=str(data.get('eco_start', '22:00')),
-            eco_end=str(data.get('eco_end', '06:00'))
+            eco_end=str(data.get('eco_end', '06:00')),
+            remote_locked=bool(data.get('remote_locked', False))
         )
 
 
@@ -79,6 +81,7 @@ class SetpointPersistence:
             'eco_delta_t': eco_defaults.get('delta_t', 15.0),
             'eco_start': eco_schedule.get('start_time', '22:00'),
             'eco_end': eco_schedule.get('end_time', '06:00'),
+            'remote_locked': False,
         }
 
         # Try to load persisted state and merge

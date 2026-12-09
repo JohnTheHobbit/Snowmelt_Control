@@ -41,6 +41,13 @@ class MQTTIntegration:
         
         # Track last published states to avoid redundant publishes
         self._last_states: Dict[str, str] = {}
+
+        # Diagnostics (epoch seconds)
+        self._last_connect_time: Optional[float] = None
+        self._last_disconnect_time: Optional[float] = None
+        self._disconnect_count = 0
+        self._last_connect_rc: Optional[int] = None
+        self._rejected_commands = 0
         
         logger.info(f"MQTT integration initialized for broker {self.broker}:{self.port}")
     
@@ -78,9 +85,11 @@ class MQTTIntegration:
     
     def _on_connect(self, client, userdata, flags, rc):
         """Handle MQTT connection"""
+        self._last_connect_rc = rc
         if rc == 0:
             logger.info("Connected to MQTT broker")
             self._connected = True
+            self._last_connect_time = time.time()
             
             # Publish online status
             self.client.publish(f"{self.base_topic}/status", "online", retain=True)
@@ -99,6 +108,24 @@ class MQTTIntegration:
         """Handle MQTT disconnection"""
         logger.warning(f"Disconnected from MQTT broker, code: {rc}")
         self._connected = False
+        self._disconnect_count += 1
+        self._last_disconnect_time = time.time()
+
+    @property
+    def connected(self) -> bool:
+        return self._connected
+
+    def get_diagnostics(self) -> Dict:
+        """MQTT link health snapshot (no credentials)"""
+        return {
+            'broker': f"{self.broker}:{self.port}",
+            'connected': self._connected,
+            'last_connect_time': self._last_connect_time,
+            'last_disconnect_time': self._last_disconnect_time,
+            'disconnect_count': self._disconnect_count,
+            'last_connect_rc': self._last_connect_rc,
+            'rejected_commands': self._rejected_commands,
+        }
     
     def _subscribe_to_commands(self):
         """Subscribe to command topics"""
@@ -212,6 +239,7 @@ class MQTTIntegration:
                 logger.warning(f"Unknown setpoint: {setpoint_name}")
 
         except (json.JSONDecodeError, ValueError, TypeError) as e:
+            self._rejected_commands += 1
             logger.error(f"Rejected setpoint command {setpoint_name}={payload!r}: {e}")
         finally:
             # Re-publish so HA reverts a rejected value to the real one

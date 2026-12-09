@@ -1163,6 +1163,11 @@ class SetpointsTab(QWidget):
         self.btn_shutdown.clicked.connect(self._on_shutdown_clicked)
         system_layout.addWidget(self.btn_shutdown)
 
+        # Remote agent control toggle - green = API writes allowed, gray = locked
+        self.btn_agents = SystemEnableButton("agents", "Agent Control")
+        self.btn_agents.toggled_state.connect(lambda s, e: self.system_toggled.emit(s, e))
+        system_layout.addWidget(self.btn_agents)
+
         # Read-only info style
         readonly_style = """
             background-color: #16213e;
@@ -1307,7 +1312,8 @@ class SetpointsTab(QWidget):
         self.btn_snowmelt.set_state(state.snowmelt_enabled)
         self.btn_dhw.set_state(state.dhw_enabled)
         self.btn_eco.set_state(state.eco_enabled)
-        
+        self.btn_agents.set_state(not state.remote_locked)
+
         self.glycol_high.setValue(state.glycol_setpoints.high_temp)
         self.glycol_delta.setValue(state.glycol_setpoints.delta_t)
         self.glycol_low_label.setText(f"Low: {state.glycol_setpoints.low_temp:.1f} °F")
@@ -1567,6 +1573,8 @@ class MainWindow(QMainWindow):
                 self.control.set_dhw_enabled(enabled)
             elif system == "eco":
                 self.control.set_eco_enabled(enabled)
+            elif system == "agents":
+                self.control.set_remote_locked(not enabled)
         except Exception as e:
             logger.error(f"Error toggling system: {e}")
     

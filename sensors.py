@@ -22,6 +22,7 @@ ONEWIRE_BASE_PATH = "/sys/bus/w1/devices"
 FAILURE_THRESHOLD = 5          # consecutive all-sensor-failure cycles (~10s) before reset
 MAX_RESET_ATTEMPTS = 3         # max bus resets before giving up
 BUS_RESET_RECOVERY_WAIT = 5.0  # seconds to wait after kernel module reload
+MANUAL_RESET_COOLDOWN = 300.0  # min seconds between on-request (agent/API) bus resets
 
 
 @dataclass
@@ -131,6 +132,16 @@ class SensorManager:
         self._consecutive_all_failures = 0
         self._reset_attempts = 0
 
+        # Diagnostics (epoch seconds)
+        self._started_at = time.time()
+        self._last_cycle_time: Optional[float] = None
+        self._cycle_count = 0
+        self._bus_reset_count = 0
+        self._last_bus_reset: Optional[float] = None
+        self._last_bus_reset_reason: Optional[str] = None
+        self._manual_reset_requested = Event()
+        self._stats: Dict[str, Dict] = {}
+
         # Initialize sensors from config
         for sensor_id, config in sensor_config.items():
             self.sensors[sensor_id] = TemperatureSensor(
@@ -138,6 +149,11 @@ class SensorManager:
                 name=config['name'],
                 label=config.get('label', '')
             )
+            self._stats[sensor_id] = {
+                'last_valid_time': None, 'consecutive_failures': 0,
+                'total_failures': 0, 'total_reads': 0, 'last_error': None,
+                'last_error_time': None,
+            }
             logger.info(f"Initialized sensor: {config['name']} ({config['address']})")
 
         # Start background reading thread
@@ -154,6 +170,14 @@ class SensorManager:
         """Background loop that continuously reads sensors"""
         while not self._stop_event.is_set():
             try:
+                # On-request bus reset (agent/API) - handled here so it never
+                # runs concurrently with a read cycle
+                if self._manual_reset_requested.is_set():
+                    self._manual_reset_requested.clear()
+                    self._do_bus_reset("requested")
+                    self._stop_event.wait(BUS_RESET_RECOVERY_WAIT)
+                    continue
+
                 # Read all sensors (this is the slow operation)
                 new_readings = {}
                 for sensor_id, sensor in self.sensors.items():
@@ -164,10 +188,24 @@ class SensorManager:
                     else:
                         logger.warning(f"{sensor.name}: {reading.error}")
 
-                # Quick lock to update cached readings
+                # Quick lock to update cached readings and diagnostics
+                now = time.time()
                 with self._lock:
                     self._readings = new_readings
                     self._cached_readings = deepcopy(new_readings)
+                    self._last_cycle_time = now
+                    self._cycle_count += 1
+                    for sensor_id, reading in new_readings.items():
+                        st = self._stats[sensor_id]
+                        st['total_reads'] += 1
+                        if reading.valid:
+                            st['last_valid_time'] = now
+                            st['consecutive_failures'] = 0
+                        else:
+                            st['consecutive_failures'] += 1
+                            st['total_failures'] += 1
+                            st['last_error'] = reading.error
+                            st['last_error_time'] = now
 
                 # Self-healing: detect total sensor failure and attempt bus reset
                 total = len(new_readings)
@@ -187,7 +225,7 @@ class SensorManager:
                                 f"Attempting 1-Wire bus reset "
                                 f"(attempt {self._reset_attempts}/{MAX_RESET_ATTEMPTS})"
                             )
-                            self._reset_onewire_bus()
+                            self._do_bus_reset("auto: all sensors failed")
                             self._consecutive_all_failures = 0
                             # Wait for bus to stabilize, but stay responsive to shutdown
                             self._stop_event.wait(BUS_RESET_RECOVERY_WAIT)
@@ -213,6 +251,64 @@ class SensorManager:
 
             # Wait before next read cycle (sensors update slowly anyway)
             self._stop_event.wait(2.0)
+
+    def _do_bus_reset(self, reason: str):
+        """Reset the 1-Wire bus and record it for diagnostics"""
+        self._reset_onewire_bus()
+        with self._lock:
+            self._bus_reset_count += 1
+            self._last_bus_reset = time.time()
+            self._last_bus_reset_reason = reason
+
+    def request_bus_reset(self) -> Dict:
+        """Ask the read thread to reset the 1-Wire bus (rate limited).
+
+        Returns {'accepted': bool, 'reason': str, 'retry_after': seconds}.
+        """
+        with self._lock:
+            last = self._last_bus_reset
+        if last is not None:
+            wait = MANUAL_RESET_COOLDOWN - (time.time() - last)
+            if wait > 0:
+                return {'accepted': False, 'reason': 'cooldown', 'retry_after': int(wait) + 1}
+        if self._manual_reset_requested.is_set():
+            return {'accepted': False, 'reason': 'already pending', 'retry_after': 0}
+        self._manual_reset_requested.set()
+        logger.warning("1-Wire bus reset requested remotely")
+        return {'accepted': True, 'reason': 'queued', 'retry_after': 0}
+
+    def get_diagnostics(self) -> Dict:
+        """Snapshot of sensor subsystem health (epoch-second timestamps)"""
+        with self._lock:
+            sensors = {}
+            for sensor_id, sensor in self.sensors.items():
+                st = dict(self._stats[sensor_id])
+                reading = self._cached_readings.get(sensor_id)
+                st.update({
+                    'name': sensor.name, 'address': sensor.address, 'label': sensor.label,
+                    'valid': bool(reading and reading.valid),
+                    'temperature_f': reading.temperature_f if reading else None,
+                    'device_present': os.path.exists(os.path.dirname(sensor.device_path)),
+                })
+                sensors[sensor_id] = st
+            return {
+                'mock': False,
+                'read_thread_alive': bool(self._read_thread and self._read_thread.is_alive()),
+                'started_at': self._started_at,
+                'last_cycle_time': self._last_cycle_time,
+                'cycle_count': self._cycle_count,
+                'consecutive_all_failures': self._consecutive_all_failures,
+                'auto_reset_attempts': self._reset_attempts,
+                'max_auto_reset_attempts': MAX_RESET_ATTEMPTS,
+                'auto_reset_exhausted': self._reset_attempts >= MAX_RESET_ATTEMPTS
+                                        and self._consecutive_all_failures >= FAILURE_THRESHOLD,
+                'bus_reset_count': self._bus_reset_count,
+                'last_bus_reset': self._last_bus_reset,
+                'last_bus_reset_reason': self._last_bus_reset_reason,
+                'reset_pending': self._manual_reset_requested.is_set(),
+                'onewire_bus_present': os.path.isdir(ONEWIRE_BASE_PATH),
+                'sensors': sensors,
+            }
 
     @staticmethod
     def _reset_onewire_bus():
@@ -311,16 +407,54 @@ class MockSensorManager:
             self._mock_temps[sensor_id] = default_temps.get(sensor_id, 70.0)
             logger.info(f"Initialized MOCK sensor: {config['name']}")
 
-    def set_mock_temperature(self, sensor_id: str, temp_f: float):
-        """Set mock temperature for testing"""
+    def set_mock_temperature(self, sensor_id: str, temp_f: Optional[float]):
+        """Set mock temperature for testing (None simulates a failed sensor)"""
         with self._lock:
             self._mock_temps[sensor_id] = temp_f
+
+    def request_bus_reset(self) -> Dict:
+        """No-op for mock sensors"""
+        logger.info("Mock 1-Wire bus reset requested (no-op)")
+        return {'accepted': True, 'reason': 'mock (no-op)', 'retry_after': 0}
+
+    def get_diagnostics(self) -> Dict:
+        """Mock diagnostics in the same shape as SensorManager"""
+        now = time.time()
+        with self._lock:
+            sensors = {}
+            for sensor_id, sensor in self.sensors.items():
+                temp = self._mock_temps.get(sensor_id)
+                sensors[sensor_id] = {
+                    'name': sensor.name, 'address': sensor.address, 'label': sensor.label,
+                    'valid': temp is not None, 'temperature_f': temp,
+                    'last_valid_time': now if temp is not None else None,
+                    'consecutive_failures': 0 if temp is not None else 1,
+                    'total_failures': 0, 'total_reads': 0,
+                    'last_error': None if temp is not None else 'mock failure',
+                    'last_error_time': None, 'device_present': True,
+                }
+            return {
+                'mock': True, 'read_thread_alive': True, 'started_at': now,
+                'last_cycle_time': now, 'cycle_count': 0,
+                'consecutive_all_failures': 0, 'auto_reset_attempts': 0,
+                'max_auto_reset_attempts': MAX_RESET_ATTEMPTS,
+                'auto_reset_exhausted': False, 'bus_reset_count': 0,
+                'last_bus_reset': None, 'last_bus_reset_reason': None,
+                'reset_pending': False, 'onewire_bus_present': True,
+                'sensors': sensors,
+            }
 
     def read_all(self) -> Dict[str, SensorReading]:
         """Return mock readings"""
         with self._lock:
             for sensor_id, sensor in self.sensors.items():
                 temp_f = self._mock_temps.get(sensor_id, 70.0)
+                if temp_f is None:
+                    self._readings[sensor_id] = SensorReading(
+                        address=sensor.address, name=sensor.name,
+                        temperature_c=None, temperature_f=None,
+                        valid=False, error="mock failure")
+                    continue
                 temp_c = (temp_f - 32.0) * 5.0 / 9.0
                 self._readings[sensor_id] = SensorReading(
                     address=sensor.address,

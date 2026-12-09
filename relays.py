@@ -5,10 +5,11 @@ Handles Oono 8-relay HAT control on Raspberry Pi
 
 import logging
 from enum import Enum
-from typing import Dict, Optional, Callable
+from typing import Dict, List, Optional, Callable
 from dataclasses import dataclass
 from threading import Lock
 import time
+from datetime import datetime
 
 logger = logging.getLogger(__name__)
 
@@ -37,6 +38,8 @@ class RelayState:
     is_energized: bool  # Physical relay state
     auto_state: bool    # What auto mode wants
     description: str
+    override_expires_at: Optional[datetime] = None  # Manual override auto-revert time
+    mode_source: str = "local"  # Who set the current mode (local GUI/MQTT or agent:<name>)
 
 
 class RelayController:
@@ -68,6 +71,8 @@ class RelayController:
         self._mode = EquipmentMode.AUTO
         self._auto_state = False
         self._is_energized = False
+        self._override_expires_at: Optional[datetime] = None
+        self._mode_source = "local"
         self._lock = Lock()
         self._on_change_callback: Optional[Callable] = None
         
@@ -93,15 +98,24 @@ class RelayController:
         self._is_energized = energize
         logger.debug(f"Relay {self.name}: {'ON' if energize else 'OFF'}")
     
-    def set_mode(self, mode: EquipmentMode):
-        """Set the operating mode"""
+    def set_mode(self, mode: EquipmentMode, expires_at: Optional[datetime] = None,
+                 source: str = "local"):
+        """Set the operating mode.
+
+        expires_at: for manual ON/OFF, revert to AUTO at this time (None = never).
+        source: who requested the change, for diagnostics/audit.
+        """
         with self._lock:
             old_mode = self._mode
             self._mode = mode
+            self._override_expires_at = None if mode == EquipmentMode.AUTO else expires_at
+            self._mode_source = source
             self._update_state()
             
             if old_mode != mode:
-                logger.info(f"{self.name} mode changed: {old_mode.value} -> {mode.value}")
+                until = f" until {expires_at:%H:%M:%S}" if self._override_expires_at else ""
+                logger.info(f"{self.name} mode changed: {old_mode.value} -> {mode.value}"
+                            f" by {source}{until}")
                 if self._on_change_callback:
                     self._on_change_callback(self)
     
@@ -132,6 +146,23 @@ class RelayController:
     def set_on_change_callback(self, callback: Callable):
         """Set callback for state changes"""
         self._on_change_callback = callback
+
+    def expire_override(self, now: Optional[datetime] = None) -> bool:
+        """Revert to AUTO if a timed manual override has expired. Returns True if reverted."""
+        now = now or datetime.now()
+        with self._lock:
+            expires = self._override_expires_at
+            if expires is None or now < expires:
+                return False
+            logger.warning(f"{self.name} manual override ({self._mode.value}, set by "
+                           f"{self._mode_source}) expired - reverting to AUTO")
+            self._mode = EquipmentMode.AUTO
+            self._override_expires_at = None
+            self._mode_source = "override-expired"
+            self._update_state()
+            if self._on_change_callback:
+                self._on_change_callback(self)
+            return True
     
     @property
     def mode(self) -> EquipmentMode:
@@ -154,7 +185,9 @@ class RelayController:
                 mode=self._mode,
                 is_energized=self._is_energized,
                 auto_state=self._auto_state,
-                description=self.description
+                description=self.description,
+                override_expires_at=self._override_expires_at,
+                mode_source=self._mode_source
             )
 
 
@@ -182,11 +215,17 @@ class RelayManager:
         """Get a relay by ID"""
         return self.relays.get(relay_id)
     
-    def set_mode(self, relay_id: str, mode: EquipmentMode):
+    def set_mode(self, relay_id: str, mode: EquipmentMode,
+                 expires_at: Optional[datetime] = None, source: str = "local"):
         """Set mode for a specific relay"""
         relay = self.relays.get(relay_id)
         if relay:
-            relay.set_mode(mode)
+            relay.set_mode(mode, expires_at=expires_at, source=source)
+
+    def expire_overrides(self) -> List[str]:
+        """Revert any expired timed overrides to AUTO; returns reverted relay ids"""
+        now = datetime.now()
+        return [rid for rid, relay in self.relays.items() if relay.expire_override(now)]
     
     def set_auto_state(self, relay_id: str, state: bool):
         """Set auto state for a specific relay"""

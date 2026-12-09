@@ -127,6 +127,8 @@ echo -e "${GREEN}Step 10: Copying application files...${NC}"
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 if [ -f "$SCRIPT_DIR/main.py" ]; then
     cp "$SCRIPT_DIR"/*.py "$INSTALL_DIR/"
+    # Agent API package and helper scripts
+    cp -r "$SCRIPT_DIR/api" "$SCRIPT_DIR/scripts" "$INSTALL_DIR/"
     cp "$SCRIPT_DIR"/*.yaml "$INSTALL_DIR/" 2>/dev/null || true
     cp "$SCRIPT_DIR/requirements.txt" "$INSTALL_DIR/"
     chown -R "$SERVICE_USER":"$SERVICE_USER" "$INSTALL_DIR"
@@ -151,6 +153,18 @@ EOF
     echo -e "${YELLOW}Created secrets.yaml - please edit with your MQTT credentials${NC}"
 fi
 
+echo -e "${GREEN}Step 11b: Scoped sudo rules for agent API actions...${NC}"
+# Only the exact commands the API/self-heal logic runs (service restart, 1-Wire reload)
+SUDOERS_FILE=/etc/sudoers.d/snowmelt-agent-api
+cat > "$SUDOERS_FILE.tmp" << SUDOEOF
+$SERVICE_USER ALL=(root) NOPASSWD: /usr/bin/systemctl restart snowmelt, /usr/bin/systemctl restart snowmelt-headless
+$SERVICE_USER ALL=(root) NOPASSWD: /usr/sbin/modprobe -r w1_therm w1_gpio, /usr/sbin/modprobe w1_gpio, /usr/sbin/modprobe w1_therm
+SUDOEOF
+if visudo -cf "$SUDOERS_FILE.tmp"; then
+    install -m 0440 "$SUDOERS_FILE.tmp" "$SUDOERS_FILE"
+fi
+rm -f "$SUDOERS_FILE.tmp"
+
 echo -e "${GREEN}Step 12: Installing systemd service...${NC}"
 if [ -f "$SCRIPT_DIR/snowmelt.service" ]; then
     cp "$SCRIPT_DIR/snowmelt.service" /etc/systemd/system/
@@ -169,6 +183,7 @@ echo -e "${GREEN}========================================${NC}"
 echo ""
 echo -e "Next steps:"
 echo -e "  1. Edit ${YELLOW}$INSTALL_DIR/secrets.yaml${NC} with your MQTT credentials"
+echo -e "     and agent API tokens (${YELLOW}./venv/bin/python scripts/make_token.py <name> <role>${NC})"
 echo -e "  2. Edit ${YELLOW}$INSTALL_DIR/config.yaml${NC} to verify sensor addresses"
 echo -e "  3. Reboot the Raspberry Pi: ${YELLOW}sudo reboot${NC}"
 echo -e "  4. After reboot, enable the service:"

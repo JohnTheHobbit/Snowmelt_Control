@@ -4,6 +4,7 @@ Implements the control algorithms for snowmelt and DHW systems
 """
 
 import logging
+import time
 from datetime import datetime, time as dtime, timedelta
 from pathlib import Path
 from typing import Dict, Optional, Callable
@@ -76,6 +77,9 @@ class ControlState:
     # Calculated values
     hx_delta_t: Optional[float] = None  # Heat exchanger effectiveness
 
+    # Remote (agent/API) write lockout - set from the touchscreen only
+    remote_locked: bool = False
+
 
 class ControlLogic:
     """Main control logic for the snowmelt and DHW systems"""
@@ -98,6 +102,15 @@ class ControlLogic:
         _db_path = str(Path(__file__).parent / 'runtime_metrics.db')
         self._metrics = MetricsTracker(_db_path)
         self._last_update_time: Optional[datetime] = None
+
+        # Loop diagnostics
+        self._started_at = time.time()
+        self._loop_count = 0
+        self._loop_error_count = 0
+        self._last_loop_error: Optional[str] = None
+        self._last_loop_error_time: Optional[float] = None
+        self._last_update_epoch: Optional[float] = None
+        self._expired_overrides: list = []  # (epoch, relay_id) most recent last
 
         # Load initial setpoints from config (and persistence if available)
         self._load_setpoints(setpoint_config, eco_config)
@@ -133,6 +146,7 @@ class ControlLogic:
             self.state.eco_start = persisted.eco_start
             self.state.eco_end = persisted.eco_end
             self.state.eco_enabled = eco_config.get('enabled', True)
+            self.state.remote_locked = persisted.remote_locked
         else:
             # Fallback: load directly from config
             glycol = setpoint_config.get('glycol', {})
@@ -166,7 +180,8 @@ class ControlLogic:
                 eco_high_temp=self.state.eco_setpoints.high_temp,
                 eco_delta_t=self.state.eco_setpoints.delta_t,
                 eco_start=self.state.eco_start,
-                eco_end=self.state.eco_end
+                eco_end=self.state.eco_end,
+                remote_locked=self.state.remote_locked
             )
             self._persistence.save(setpoints)
 
@@ -216,7 +231,20 @@ class ControlLogic:
 
     def update(self):
         """Main control loop update - call periodically"""
+        try:
+            self._update()
+        except Exception as e:
+            self._loop_error_count += 1
+            self._last_loop_error = f"{type(e).__name__}: {e}"
+            self._last_loop_error_time = time.time()
+            raise
+
+    def _update(self):
         now = datetime.now()
+
+        # Revert any timed manual overrides that have expired
+        for relay_id in self.relays.expire_overrides():
+            self._expired_overrides = (self._expired_overrides + [(time.time(), relay_id)])[-20:]
 
         # Read sensors outside lock (non-blocking now)
         readings = self.sensors.read_all()
@@ -247,6 +275,8 @@ class ControlLogic:
                     self.state.dhw_enabled, elapsed
                 )
             self._last_update_time = now
+            self._last_update_epoch = time.time()
+            self._loop_count += 1
 
             # Notify listeners
             self._notify_state_change()
@@ -463,10 +493,13 @@ class ControlLogic:
         remaining = (self.state.shutdown_timer_end_time - datetime.now()).total_seconds()
         return max(0, int(remaining))
 
-    def set_equipment_mode(self, equipment_id: str, mode: EquipmentMode):
-        """Set equipment operating mode"""
-        self.relays.set_mode(equipment_id, mode)
-        logger.info(f"Equipment {equipment_id} mode set to {mode.value}")
+    def set_equipment_mode(self, equipment_id: str, mode: EquipmentMode,
+                           expires_at: Optional[datetime] = None, source: str = "local"):
+        """Set equipment operating mode (expires_at: auto-revert to AUTO)"""
+        if self.relays.get_relay(equipment_id) is None:
+            raise ValueError(f"Unknown equipment: {equipment_id}")
+        self.relays.set_mode(equipment_id, mode, expires_at=expires_at, source=source)
+        logger.info(f"Equipment {equipment_id} mode set to {mode.value} by {source}")
         with self._state_lock:
             self._notify_state_change()
 
@@ -478,6 +511,32 @@ class ControlLogic:
         # Fallback if cache not yet populated
         with self._state_lock:
             return deepcopy(self.state)
+
+    def set_remote_locked(self, locked: bool):
+        """Lock/unlock remote (agent/API) writes. Touchscreen only."""
+        with self._state_lock:
+            self.state.remote_locked = locked
+            logger.warning(f"Remote agent control {'LOCKED' if locked else 'allowed'}")
+            self._save_setpoints()
+            self._notify_state_change()
+
+    @property
+    def remote_locked(self) -> bool:
+        return self.state.remote_locked
+
+    def get_diagnostics(self) -> Dict:
+        """Control loop health snapshot (epoch-second timestamps)"""
+        return {
+            'started_at': self._started_at,
+            'loop_count': self._loop_count,
+            'last_update': self._last_update_epoch,
+            'loop_error_count': self._loop_error_count,
+            'last_loop_error': self._last_loop_error,
+            'last_loop_error_time': self._last_loop_error_time,
+            'expired_overrides': [
+                {'time': t, 'relay': r} for t, r in self._expired_overrides
+            ],
+        }
 
     def get_metrics_summary(self) -> Dict:
         """Return formatted runtime metrics for all periods (non-blocking)."""

@@ -10,9 +10,10 @@
 7. [Hardware Setup](#hardware-setup)
 8. [Configuration Files](#configuration-files)
 9. [Home Assistant Integration](#home-assistant-integration)
-10. [GUI Features](#gui-features)
-11. [Starting the System](#starting-the-system)
-12. [Troubleshooting](#troubleshooting)
+10. [AI Agent & Automation API](#ai-agent--automation-api)
+11. [GUI Features](#gui-features)
+12. [Starting the System](#starting-the-system)
+13. [Troubleshooting](#troubleshooting)
 
 ---
 
@@ -532,6 +533,54 @@ The system automatically creates these Home Assistant entities via MQTT discover
 - `number.snowmelt_eco_high_setpoint`
 - `number.snowmelt_eco_delta_t`
 
+Setpoint changes from Home Assistant are checked against the same hard limits as the touchscreen (see `limits.py` / `limits:` in config.yaml). Out-of-range values are rejected and logged, and the entity reverts to the actual value.
+
+---
+
+## AI Agent & Automation API
+
+The controller exposes a role-scoped REST API at `http://<pi>:8088/api/v1` so AI agents and scripts can inspect and diagnose the system. It is built on the Python standard library, so it adds no dependencies. An MCP server for agent frameworks such as Paperclip lives in [agent_mcp/](agent_mcp/README.md).
+
+### Roles
+
+Roles are cumulative: each role includes everything above it.
+
+| Role | Can do |
+|---|---|
+| observer | Read `health`, `state`, `sensors`, `relays`, `setpoints`, `metrics`, `limits` |
+| diagnostician | Read `diagnostics` (fault counters, 1-Wire bus, MQTT, host vitals), `logs`, `audit`; queue a 1-Wire bus reset |
+| operator | Enable/disable systems; change setpoints within limits; set the eco schedule; set the shutdown timer |
+| maintainer | Timed relay overrides (`ttl_minutes` ≤ 30, then auto-revert); restart the service. Reboot and shutdown are never exposed |
+
+### Safety guardrails
+
+- **Touchscreen kill switch.** The **Agent Control** button on the Settings tab locks all remote writes, which then return HTTP 423. The lock persists across restarts.
+- **`dry_run=true`** on any write validates the change without applying it.
+- **Hard setpoint limits** are enforced for every interface: GUI, MQTT and API.
+- **Writes are rate-limited** per token (20/min by default).
+- **Every write attempt is recorded** in `audit.db`, including denied, locked and rejected ones.
+
+### Enable it: checklist
+
+- [ ] Create one token per agent:
+  ```bash
+  ./venv/bin/python scripts/make_token.py <name> <role>
+  ```
+- [ ] Paste the printed entry under `api.tokens` in `secrets.yaml`. Only hashes are stored on the Pi. See `secrets.yaml.example`.
+- [ ] Review the `api:` block in `config.yaml` (port, override TTL, rate limit).
+- [ ] Restart the service:
+  ```bash
+  sudo systemctl restart snowmelt.service
+  ```
+- [ ] Verify from another machine:
+  ```bash
+  curl http://<pi>:8088/api/v1/ping
+  curl -H "Authorization: Bearer <token>" http://<pi>:8088/api/v1/health
+  ```
+- [ ] `GET /api/v1` (authenticated) returns the endpoint catalog for your role.
+
+The API does not start if no tokens are configured. Disable it with `api.enabled: false` or `--no-api`. Optional TLS: set `api.tls_cert` and `api.tls_key`.
+
 ---
 
 ## GUI Features
@@ -772,6 +821,9 @@ sudo journalctl -u snowmelt.service -f
 cd /home/pi/snowmelt_control
 source venv/bin/activate
 python main.py --debug
+
+# Agent API health (from any LAN host)
+curl -H "Authorization: Bearer <token>" http://<pi>:8088/api/v1/health
 
 # Discover sensors
 python discover_sensors.py

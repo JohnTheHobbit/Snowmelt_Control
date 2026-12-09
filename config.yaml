@@ -75,6 +75,18 @@ eco_schedule:
   start_time: "22:00"         # 10:00 PM
   end_time: "05:00"           # 5:00 AM
 
+# Agent / automation REST API (tokens live in secrets.yaml under api.tokens)
+api:
+  enabled: true
+  bind: "0.0.0.0"
+  port: 8088
+  max_override_minutes: 30          # max TTL for agent manual relay overrides
+  write_rate_limit_per_minute: 20   # per token
+  service_name: "snowmelt"          # systemd unit restarted by POST /service/restart
+  allow_service_restart: true
+  # tls_cert: "/home/pi/snowmelt_control/certs/api.crt"
+  # tls_key:  "/home/pi/snowmelt_control/certs/api.key"
+
 # System Settings
 system:
   poll_interval: 5            # Sensor polling interval in seconds

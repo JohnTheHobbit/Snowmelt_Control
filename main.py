@@ -34,6 +34,7 @@ relay_manager = None
 sensor_manager = None
 control_thread = None
 control = None
+api_server = None
 shutdown_event = threading.Event()
 
 logger = logging.getLogger(__name__)
@@ -114,8 +115,32 @@ def run_headless(control: ControlLogic, mqtt: MQTTIntegration, interval: float):
         shutdown_event.set()
 
 
+def start_api(api_config, secrets, control, sensors, relays, mqtt, poll_interval,
+              mqtt_expected, log_file):
+    """Start the role-scoped agent API; returns the server or None"""
+    try:
+        from api import ApiServer, AuditLog, TokenStore
+        from health import HealthMonitor
+
+        tokens = TokenStore((secrets.get('api') or {}).get('tokens'))
+        if len(tokens) == 0:
+            logger.warning("Agent API not started: no tokens in secrets.yaml (api.tokens). "
+                           "Generate one with scripts/make_token.py")
+            return None
+        health = HealthMonitor(control, sensors, relays, mqtt, poll_interval, mqtt_expected)
+        audit = AuditLog(str(PROJECT_DIR / 'audit.db'))
+        server = ApiServer(control, sensors, relays, health, tokens, audit,
+                           api_config, log_file=log_file)
+        server.start()
+        return server
+    except Exception as e:
+        logger.error(f"Failed to start agent API: {e}")
+        logger.warning("Continuing without agent API")
+        return None
+
+
 def main():
-    global app, mqtt_client, relay_manager, sensor_manager, control_thread, control
+    global app, mqtt_client, relay_manager, sensor_manager, control_thread, control, api_server
     
     # Parse command line arguments
     parser = argparse.ArgumentParser(description='Snowmelt Control System')
@@ -140,6 +165,11 @@ def main():
         help='Run without MQTT integration'
     )
     parser.add_argument(
+        '--no-api',
+        action='store_true',
+        help='Run without the agent REST API'
+    )
+    parser.add_argument(
         '--mock-sensors',
         action='store_true',
         help='Use mock sensors for testing'
@@ -155,7 +185,12 @@ def main():
     # Load configuration
     try:
         config = load_config(args.config)
-        secrets = load_secrets(args.secrets) if not args.no_mqtt else {}
+        if not args.no_mqtt:
+            secrets = load_secrets(args.secrets)  # MQTT credentials are required
+        elif os.path.exists(args.secrets):
+            secrets = load_secrets(args.secrets)  # optional: API tokens
+        else:
+            secrets = {}
     except Exception as e:
         print(f"Error loading configuration: {e}")
         sys.exit(1)
@@ -212,6 +247,13 @@ def main():
         
         # Get polling interval
         poll_interval = config.get('system', {}).get('poll_interval', 5)
+
+        # Initialize agent REST API
+        api_config = config.get('api', {}) or {}
+        if not args.no_api and api_config.get('enabled', True):
+            api_server = start_api(api_config, secrets, control, sensor_manager, relay_manager,
+                                   mqtt_client, poll_interval, mqtt_expected=not args.no_mqtt,
+                                   log_file=config.get('system', {}).get('log_file'))
         
         if args.no_gui:
             # Run headless
@@ -251,6 +293,9 @@ def main():
         # Cleanup
         logger.info("Shutting down...")
         shutdown_event.set()
+
+        if api_server:
+            api_server.stop()
 
         if control:
             control.shutdown()
