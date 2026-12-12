@@ -17,7 +17,7 @@ from PyQt5.QtWidgets import (
     QGroupBox, QDoubleSpinBox, QTimeEdit, QMessageBox,
     QButtonGroup, QSizePolicy, QSpacerItem, QStyleOptionTab, QStyle
 )
-from PyQt5.QtCore import Qt, QTimer, QTime, pyqtSignal, QSize
+from PyQt5.QtCore import Qt, QTimer, QTime, pyqtSignal, QSize, QEvent
 from PyQt5.QtGui import QFont, QPainter
 
 from relays import EquipmentMode, RelayState
@@ -30,6 +30,14 @@ logger = logging.getLogger(__name__)
 SCREEN_WIDTH = 1024
 SCREEN_HEIGHT = 600
 TAB_COUNT = 4
+
+# Events that count as someone using the touchscreen
+ACTIVITY_EVENTS = frozenset((
+    QEvent.TouchBegin, QEvent.TouchUpdate, QEvent.TouchEnd,
+    QEvent.MouseButtonPress, QEvent.MouseButtonRelease,
+    QEvent.Wheel, QEvent.KeyPress,
+))
+HEALTH_REFRESH_MS = 5000
 
 
 class EqualTabBar(QTabBar):
@@ -263,23 +271,28 @@ class StyleSheet:
 
 class TemperatureDisplay(QFrame):
     """Custom widget for displaying temperature with label"""
-    
+
+    VALUE_STYLE = "font-size: 24px; border: none;"
+
     def __init__(self, label: str, unit: str = "°F"):
         super().__init__()
         self.unit = unit
         self._value: Optional[float] = None
         
         layout = QVBoxLayout(self)
-        layout.setContentsMargins(8, 8, 8, 8)
+        layout.setContentsMargins(2, 8, 2, 8)
         layout.setSpacing(4)
         
+        # "border: none": labels would otherwise inherit the frame's border,
+        # which leaves too little width for "105.0°F" with seven tiles
         self.label = QLabel(label)
         self.label.setAlignment(Qt.AlignCenter)
-        self.label.setStyleSheet("font-size: 12px; color: #adb5bd;")
+        self.label.setStyleSheet("font-size: 12px; color: #adb5bd; border: none;")
         
         self.value_label = QLabel("--")
         self.value_label.setAlignment(Qt.AlignCenter)
-        self.value_label.setStyleSheet("font-size: 26px; font-weight: bold; color: #74c0fc;")
+        self.value_label.setStyleSheet(
+            f"{self.VALUE_STYLE} font-weight: bold; color: #74c0fc;")
         
         layout.addWidget(self.label)
         layout.addWidget(self.value_label)
@@ -300,7 +313,7 @@ class TemperatureDisplay(QFrame):
         else:
             self.value_label.setText("--")
         if style:
-            self.value_label.setStyleSheet(f"font-size: 26px; {style}")
+            self.value_label.setStyleSheet(f"{self.VALUE_STYLE} {style}")
 
 
 class SystemEnableButton(QPushButton):
@@ -552,6 +565,8 @@ class TouchDurationInput(QFrame):
                 border-radius: 6px;
                 font-size: 20px;
                 font-weight: bold;
+                padding: 0px;
+                min-height: 0px;
             }
             QPushButton:hover { background-color: #1a5276; border-color: #e94560; }
             QPushButton:pressed { background-color: #e94560; }
@@ -643,6 +658,11 @@ class EquipmentControl(QFrame):
         
         layout.addWidget(self.status_indicator)
         layout.addWidget(name_label)
+
+        # When a manual setting returns to Auto
+        self.override_label = QLabel("")
+        self.override_label.setStyleSheet("font-size: 13px; color: #ffa94d; border: none;")
+        layout.addWidget(self.override_label)
         layout.addStretch()
         
         # Mode buttons
@@ -654,6 +674,7 @@ class EquipmentControl(QFrame):
         for btn in [self.btn_auto, self.btn_on, self.btn_off]:
             btn.setCheckable(True)
             btn.setFixedSize(70, 40)
+            btn.setStyleSheet("padding: 0px; min-height: 0px;")  # fit the fixed height
             self.btn_group.addButton(btn)
             layout.addWidget(btn)
         
@@ -684,6 +705,13 @@ class EquipmentControl(QFrame):
         btn = mode_map.get(state.mode)
         if btn and not btn.isChecked():
             btn.setChecked(True)
+        if state.mode == EquipmentMode.AUTO:
+            text = ""
+        elif state.override_expires_at:
+            text = f"Manual until {state.override_expires_at:%H:%M}"
+        else:
+            text = "Manual"
+        self.override_label.setText(text)
 
 
 class DashboardTab(QWidget):
@@ -785,8 +813,10 @@ class DashboardTab(QWidget):
         
         # Status indicators
         status_group = QGroupBox("Status")
-        status_layout = QHBoxLayout(status_group)
-        status_layout.setSpacing(15)
+        # One line per system, so a long state ("HEATING") does not take width
+        # from the shutdown timer next to it
+        status_layout = QGridLayout(status_group)
+        status_layout.setSpacing(8)
         
         self.snowmelt_status = QLabel("IDLE")
         self.snowmelt_status.setStyleSheet("font-size: 14px; font-weight: bold;")
@@ -795,12 +825,11 @@ class DashboardTab(QWidget):
         self.eco_status = QLabel("OFF")
         self.eco_status.setStyleSheet("font-size: 14px; font-weight: bold;")
         
-        status_layout.addWidget(QLabel("Snowmelt:"))
-        status_layout.addWidget(self.snowmelt_status)
-        status_layout.addWidget(QLabel("DHW:"))
-        status_layout.addWidget(self.dhw_status)
-        status_layout.addWidget(QLabel("Eco:"))
-        status_layout.addWidget(self.eco_status)
+        for row, (text, value) in enumerate((("Snowmelt:", self.snowmelt_status),
+                                             ("DHW:", self.dhw_status),
+                                             ("Eco:", self.eco_status))):
+            status_layout.addWidget(QLabel(text), row, 0)
+            status_layout.addWidget(value, row, 1)
         
         top_layout.addWidget(enable_group, 2)
         top_layout.addWidget(status_group, 1)
@@ -817,6 +846,8 @@ class DashboardTab(QWidget):
         self.temp_glycol_return = TemperatureDisplay("Return")
         glycol_layout.addWidget(self.temp_glycol_supply)
         glycol_layout.addWidget(self.temp_glycol_return)
+        self.temp_glycol_delta = TemperatureDisplay("ΔT")
+        glycol_layout.addWidget(self.temp_glycol_delta)
         
         # Heat Exchanger group
         hx_group = QGroupBox("Heat Exchanger")
@@ -835,10 +866,16 @@ class DashboardTab(QWidget):
         self.temp_dhw = TemperatureDisplay("Temperature")
         dhw_layout.addWidget(self.temp_dhw)
         
-        temp_layout.addWidget(glycol_group, 2)
+        temp_layout.addWidget(glycol_group, 3)
         temp_layout.addWidget(hx_group, 3)
         temp_layout.addWidget(dhw_group, 1)
         
+        # Alert banner - hidden while health is ok
+        self.alert_banner = QLabel()
+        self.alert_banner.setAlignment(Qt.AlignCenter)
+        self.alert_banner.setWordWrap(True)
+        self.alert_banner.hide()
+
         # Bottom bar with status indicators and time
         bottom_layout = QHBoxLayout()
         bottom_layout.setContentsMargins(0, 4, 0, 0)
@@ -859,6 +896,7 @@ class DashboardTab(QWidget):
 
         layout.addLayout(top_layout)
         layout.addLayout(temp_layout, 1)
+        layout.addWidget(self.alert_banner)
         layout.addLayout(bottom_layout)
     
     def _on_system_toggled(self, system: str, enabled: bool):
@@ -915,6 +953,7 @@ class DashboardTab(QWidget):
             StyleSheet.temp_display(state.dhw_tank_temp, dhw_sp.high_temp, dhw_sp.low_temp)
         )
         self.temp_hx_delta.set_value(state.hx_delta_t)
+        self.temp_glycol_delta.set_value(state.glycol_loop_delta_t)
 
         # Update shutdown timer display
         if state.shutdown_timer_enabled and state.shutdown_timer_end_time:
@@ -939,6 +978,22 @@ class DashboardTab(QWidget):
         # Update time
         now = datetime.now()
         self.time_label.setText(now.strftime("%H:%M:%S   %Y-%m-%d"))
+
+    def update_health(self, health: Dict):
+        """Show the most serious problem in the alert banner; hide it when ok"""
+        reasons = sorted(health['reasons'], key=lambda r: r['severity'] != 'fault')
+        if not reasons:
+            self.alert_banner.hide()
+            return
+        text = reasons[0]['message']
+        if len(reasons) > 1:
+            text += f"   (+{len(reasons) - 1} more)"
+        color = "#ff6b6b" if health['status'] == 'fault' else "#ffa94d"
+        self.alert_banner.setText(text)
+        self.alert_banner.setStyleSheet(
+            f"background-color: {color}; color: #1a1a2e; font-size: 15px; "
+            "font-weight: bold; border-radius: 6px; padding: 8px;")
+        self.alert_banner.show()
 
     def update_connectivity(self, mqtt_connected: bool, net_connected: bool):
         """Update the connectivity status indicators"""
@@ -1111,9 +1166,16 @@ class SetpointsTab(QWidget):
 
         # System group (below Snowmelt and DHW)
         system_group = QGroupBox("System")
-        system_layout = QHBoxLayout(system_group)
-        system_layout.setContentsMargins(8, 8, 8, 8)
+        system_rows = QVBoxLayout(system_group)
+        system_rows.setContentsMargins(8, 8, 8, 8)
+        system_rows.setSpacing(6)
+        system_layout = QHBoxLayout()  # buttons
         system_layout.setSpacing(10)
+        info_layout = QHBoxLayout()  # read-only fields
+        info_layout.setSpacing(10)
+        system_rows.addLayout(system_layout)
+        system_rows.addLayout(info_layout)
+        system_rows.addStretch()
 
         # Restart button - amber/orange styling
         self.btn_restart = QPushButton("Restart RPi")
@@ -1190,7 +1252,7 @@ class SetpointsTab(QWidget):
         self.mqtt_host_value.setStyleSheet(readonly_style)
         mqtt_layout_inner.addWidget(mqtt_label)
         mqtt_layout_inner.addWidget(self.mqtt_host_value)
-        system_layout.addWidget(mqtt_frame)
+        info_layout.addWidget(mqtt_frame)
 
         # RPi IP field
         ip_frame = QFrame()
@@ -1204,9 +1266,9 @@ class SetpointsTab(QWidget):
         self.rpi_ip_value.setStyleSheet(readonly_style)
         ip_layout_inner.addWidget(ip_label)
         ip_layout_inner.addWidget(self.rpi_ip_value)
-        system_layout.addWidget(ip_frame)
+        info_layout.addWidget(ip_frame)
 
-        system_layout.addStretch()
+        info_layout.addStretch()
 
         left_column.addWidget(system_group)
 
@@ -1475,9 +1537,10 @@ class MetricsTab(QWidget):
 class MainWindow(QMainWindow):
     """Main application window - fullscreen kiosk mode"""
 
-    def __init__(self, control: ControlLogic):
+    def __init__(self, control: ControlLogic, health=None, idle_return_minutes: float = 5):
         super().__init__()
         self.control = control
+        self._health = health  # Optional HealthMonitor for the alert banner
         self._mqtt_integration = None  # Optional MQTT integration reference
         self._updating = False  # Flag to prevent overlapping updates
         self._setup_ui()
@@ -1486,6 +1549,40 @@ class MainWindow(QMainWindow):
         self.update_timer = QTimer()
         self.update_timer.timeout.connect(self._update_display)
         self.update_timer.start(500)  # Faster updates (500ms) since reads are now non-blocking
+
+        self.health_timer = QTimer()
+        self.health_timer.timeout.connect(self._update_health)
+        if health:
+            self.health_timer.start(HEALTH_REFRESH_MS)
+
+        # Return to the dashboard when nobody has touched the screen for a while
+        self.idle_timer = QTimer()
+        self.idle_timer.setSingleShot(True)
+        self.idle_timer.timeout.connect(self._on_idle)
+        if idle_return_minutes and idle_return_minutes > 0:
+            self.idle_timer.setInterval(int(idle_return_minutes * 60 * 1000))
+            QApplication.instance().installEventFilter(self)
+            self.idle_timer.start()
+
+    def eventFilter(self, obj, event):
+        """Application-wide: any touch, click or key restarts the idle countdown"""
+        if event.type() in ACTIVITY_EVENTS:
+            self.idle_timer.start()
+        return False
+
+    def _on_idle(self):
+        """Cancel a forgotten confirmation dialog and show the dashboard"""
+        dialog = QApplication.activeModalWidget()
+        if dialog is not None:
+            dialog.reject()
+        self.tabs.setCurrentWidget(self.dashboard_tab)
+        self.idle_timer.start()
+
+    def _update_health(self):
+        try:
+            self.dashboard_tab.update_health(self._health.health())
+        except Exception as e:
+            logger.error(f"Error updating health banner: {e}")
 
     def set_mqtt_integration(self, mqtt_integration):
         """Set the MQTT integration reference for status monitoring"""
@@ -1550,7 +1647,7 @@ class MainWindow(QMainWindow):
     def _on_equipment_mode_changed(self, equipment_id: str, mode: str):
         try:
             mode_enum = EquipmentMode(mode)
-            self.control.set_equipment_mode(equipment_id, mode_enum)
+            self.control.set_equipment_mode(equipment_id, mode_enum, source="touchscreen")
         except Exception as e:
             logger.error(f"Error setting equipment mode: {e}")
     
@@ -1698,10 +1795,14 @@ class MainWindow(QMainWindow):
     
     def closeEvent(self, event):
         self.update_timer.stop()
+        self.health_timer.stop()
+        self.idle_timer.stop()
+        QApplication.instance().removeEventFilter(self)
         event.accept()
 
 
-def create_gui(control: ControlLogic) -> QApplication:
+def create_gui(control: ControlLogic, health=None,
+               idle_return_minutes: float = 5) -> QApplication:
     """Create and return the GUI application"""
     app = QApplication(sys.argv)
     app.setStyle('Fusion')
@@ -1710,7 +1811,7 @@ def create_gui(control: ControlLogic) -> QApplication:
     font = QFont("DejaVu Sans", 11)
     app.setFont(font)
     
-    window = MainWindow(control)
+    window = MainWindow(control, health, idle_return_minutes)
     window.showFullScreen()
     
     return app, window

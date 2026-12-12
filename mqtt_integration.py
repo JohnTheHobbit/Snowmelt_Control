@@ -19,6 +19,8 @@ import limits
 
 logger = logging.getLogger(__name__)
 
+MAX_TIMER_MINUTES = 24 * 60  # same limit as the touchscreen and the agent API
+
 
 class MQTTIntegration:
     """Manages MQTT connection and Home Assistant integration"""
@@ -48,9 +50,14 @@ class MQTTIntegration:
         self._disconnect_count = 0
         self._last_connect_rc: Optional[int] = None
         self._rejected_commands = 0
+        self._health = None  # HealthMonitor, set by main.py
         
         logger.info(f"MQTT integration initialized for broker {self.broker}:{self.port}")
     
+    def set_health_monitor(self, health):
+        """Publish this monitor's status to Home Assistant"""
+        self._health = health
+
     def connect(self):
         """Connect to MQTT broker"""
         try:
@@ -137,6 +144,7 @@ class MQTTIntegration:
             f"{self.base_topic}/+/mode/set",      # Equipment mode commands
             f"{self.base_topic}/system/+/set",    # System enable commands
             f"{self.base_topic}/setpoint/+/set",  # Setpoint commands
+            f"{self.base_topic}/timer/+/set",     # Shutdown timer command
         ]
         
         for topic in topics:
@@ -169,6 +177,10 @@ class MQTTIntegration:
             elif len(parts) == 4 and parts[1] == 'setpoint' and parts[3] == 'set':
                 setpoint_name = parts[2]
                 self._handle_setpoint_command(setpoint_name, payload)
+            
+            # Shutdown timer: snowmelt/timer/shutdown/set
+            elif len(parts) == 4 and parts[1] == 'timer' and parts[3] == 'set':
+                self._handle_timer_command(parts[2], payload)
                 
         except Exception as e:
             logger.error(f"Error processing MQTT message: {e}")
@@ -177,7 +189,7 @@ class MQTTIntegration:
         """Handle equipment mode change command"""
         try:
             mode = EquipmentMode(mode_str.lower())
-            self.control.set_equipment_mode(equipment_id, mode)
+            self.control.set_equipment_mode(equipment_id, mode, source="home-assistant")
             logger.info(f"MQTT: Set {equipment_id} mode to {mode.value}")
         except ValueError:
             logger.error(f"Invalid mode value: {mode_str}")
@@ -195,6 +207,25 @@ class MQTTIntegration:
         else:
             logger.warning(f"Unknown system: {system_name}")
     
+    def _handle_timer_command(self, timer_name: str, payload: str):
+        """Start the shutdown timer (whole minutes) or cancel it (0)"""
+        try:
+            if timer_name != 'shutdown':
+                raise ValueError("unknown timer")
+            value = float(payload.strip())
+            if not value.is_integer() or not 0 <= value <= MAX_TIMER_MINUTES:
+                raise ValueError(f"expected whole minutes, 0-{MAX_TIMER_MINUTES}")
+            if value == 0:
+                self.control.cancel_shutdown_timer()
+            else:
+                self.control.start_shutdown_timer(0, int(value))
+        except ValueError as e:
+            self._rejected_commands += 1
+            logger.error(f"Rejected timer command {timer_name}={payload!r}: {e}")
+        finally:
+            # Re-publish so HA reverts a rejected value to the real one
+            self._last_states.clear()
+
     def _apply_setpoint(self, group: str, high_temp: float, delta_t: float):
         """Route a setpoint pair to the matching control setter"""
         setter = {
@@ -267,6 +298,7 @@ class MQTTIntegration:
             ("hx_out", "Heat Exchanger Out", "°F"),
             ("dhw_tank", "DHW Tank Temperature", "°F"),
             ("hx_delta_t", "Heat Exchanger Delta T", "°F"),
+            ("glycol_loop_delta_t", "Glycol Loop Delta T", "°F"),
         ]
         
         for sensor_id, name, unit in sensors:
@@ -404,6 +436,46 @@ class MQTTIntegration:
                 retain=True
             )
         
+        # Health, and the snowmelt shutdown timer
+        common = {"device": device_info, "availability_topic": f"{self.base_topic}/status"}
+        extra = [
+            ("sensor", "health", {
+                "name": "Health",
+                "state_topic": f"{self.base_topic}/health",
+                "json_attributes_topic": f"{self.base_topic}/health/attributes",
+                "icon": "mdi:heart-pulse",
+            }),
+            ("binary_sensor", "problem", {
+                "name": "Problem",
+                "state_topic": f"{self.base_topic}/problem",
+                "payload_on": "ON",
+                "payload_off": "OFF",
+                "device_class": "problem",
+            }),
+            ("number", "shutdown_timer", {
+                "name": "Shutdown Timer",
+                "state_topic": f"{self.base_topic}/timer/shutdown",
+                "command_topic": f"{self.base_topic}/timer/shutdown/set",
+                "min": 0,
+                "max": MAX_TIMER_MINUTES,
+                "step": 1,
+                "mode": "box",
+                "unit_of_measurement": "min",
+                "icon": "mdi:timer-off-outline",
+            }),
+            ("sensor", "shutdown_timer_end", {
+                "name": "Shutdown Timer End",
+                "state_topic": f"{self.base_topic}/timer/shutdown/end",
+                "device_class": "timestamp",
+            }),
+        ]
+        for component, object_id, config in extra:
+            self.client.publish(
+                f"{self.discovery_prefix}/{component}/snowmelt/{object_id}/config",
+                json.dumps({**config, "unique_id": f"snowmelt_{object_id}", **common}),
+                retain=True
+            )
+
         logger.info("Published Home Assistant discovery configurations")
     
     def _publish_loop(self):
@@ -430,10 +502,12 @@ class MQTTIntegration:
             'hx_out': state.hx_out_temp,
             'dhw_tank': state.dhw_tank_temp,
             'hx_delta_t': state.hx_delta_t,
+            'glycol_loop_delta_t': state.glycol_loop_delta_t,
         }
         
         for sensor_id, temp in temps.items():
-            value = str(round(temp, 1)) if temp is not None else "unavailable"
+            # HA turns "None" into an unknown state; other text is an error on a numeric sensor
+            value = str(round(temp, 1)) if temp is not None else "None"
             self._publish_if_changed(f"{self.base_topic}/sensor/{sensor_id}", value)
         
         # Publish equipment states and modes
@@ -495,6 +569,43 @@ class MQTTIntegration:
             f"{self.base_topic}/setpoint/eco_delta",
             str(state.eco_setpoints.delta_t)
         )
+
+        # Publish shutdown timer (0 / None = not running)
+        end = state.shutdown_timer_end_time if state.shutdown_timer_enabled else None
+        self._publish_if_changed(
+            f"{self.base_topic}/timer/shutdown",
+            str(state.shutdown_timer_duration_minutes if end else 0)
+        )
+        self._publish_if_changed(
+            f"{self.base_topic}/timer/shutdown/end",
+            end.astimezone().isoformat(timespec='seconds') if end else "None"
+        )
+
+        self._publish_health()
+
+    def _publish_health(self):
+        """Publish health when the set of problems changes.
+
+        Most reason messages contain running counters, so they are not compared;
+        otherwise every publish would be a new state in HA's history.
+        """
+        if self._health is None:
+            return
+        health = self._health.health()
+        key = (health['status'], sorted(
+            (r['code'], str(r.get('sensor') or ''),
+             r['message'] if r['code'] == 'manual_override' else '')
+            for r in health['reasons']))
+        if self._last_states.get('health') == key:
+            return
+        self.client.publish(f"{self.base_topic}/health/attributes", json.dumps({
+            'reasons': [r['message'] for r in health['reasons']],
+            'codes': [r['code'] for r in health['reasons']],
+        }), retain=True)
+        self.client.publish(f"{self.base_topic}/health", health['status'], retain=True)
+        self.client.publish(f"{self.base_topic}/problem",
+                            "OFF" if health['status'] == 'ok' else "ON", retain=True)
+        self._last_states['health'] = key
     
     def _publish_if_changed(self, topic: str, value: str):
         """Only publish if value has changed"""

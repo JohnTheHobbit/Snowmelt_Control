@@ -26,6 +26,7 @@ from relays import RelayManager, EquipmentMode
 from control import ControlLogic
 from mqtt_integration import MQTTIntegration
 from setpoint_persistence import SetpointPersistence
+from health import HealthMonitor
 from version import __version__
 import limits
 
@@ -139,19 +140,16 @@ def run_headless(control: ControlLogic, mqtt: MQTTIntegration, interval: float):
         shutdown_event.set()
 
 
-def start_api(api_config, secrets, control, sensors, relays, mqtt, poll_interval,
-              mqtt_expected, log_file):
+def start_api(api_config, secrets, control, sensors, relays, health, log_file):
     """Start the role-scoped agent API; returns the server or None"""
     try:
         from api import ApiServer, AuditLog, TokenStore
-        from health import HealthMonitor
 
         tokens = TokenStore((secrets.get('api') or {}).get('tokens'))
         if len(tokens) == 0:
             logger.warning("Agent API not started: no tokens in secrets.yaml (api.tokens). "
                            "Generate one with scripts/make_token.py")
             return None
-        health = HealthMonitor(control, sensors, relays, mqtt, poll_interval, mqtt_expected)
         audit = AuditLog(str(PROJECT_DIR / 'audit.db'))
         server = ApiServer(control, sensors, relays, health, tokens, audit,
                            api_config, log_file=log_file)
@@ -258,7 +256,9 @@ def main():
             setpoint_config=config['setpoints'],
             eco_config=config['eco_schedule'],
             persistence=persistence,
-            sensor_max_age=system_config.get('sensor_max_age_seconds', 30)
+            sensor_max_age=system_config.get('sensor_max_age_seconds', 30),
+            manual_override_hours=system_config.get('manual_override_hours', 4),
+            alarm_config=config.get('alarms')
         )
         
         # Initialize MQTT integration
@@ -275,12 +275,17 @@ def main():
         # Get polling interval
         poll_interval = config.get('system', {}).get('poll_interval', 5)
 
+        # Health is shown on the dashboard, published to MQTT and served by the API
+        health = HealthMonitor(control, sensor_manager, relay_manager, mqtt_client,
+                               poll_interval, mqtt_expected=not args.no_mqtt)
+        if mqtt_client:
+            mqtt_client.set_health_monitor(health)
+
         # Initialize agent REST API
         api_config = config.get('api', {}) or {}
         if not args.no_api and api_config.get('enabled', True):
             api_server = start_api(api_config, secrets, control, sensor_manager, relay_manager,
-                                   mqtt_client, poll_interval, mqtt_expected=not args.no_mqtt,
-                                   log_file=config.get('system', {}).get('log_file'))
+                                   health, log_file=system_config.get('log_file'))
         
         if args.no_gui:
             # Run headless
@@ -298,7 +303,8 @@ def main():
             control_thread.start()
             
             # Create and run GUI
-            app, window = create_gui(control)
+            gui_config = config.get('gui') or {}
+            app, window = create_gui(control, health, gui_config.get('idle_return_minutes', 5))
 
             # Pass MQTT integration to GUI for status monitoring
             if mqtt_client:

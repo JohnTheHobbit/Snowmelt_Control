@@ -17,6 +17,7 @@ from sensors import SensorManager, SensorReading
 from relays import RelayManager, EquipmentMode
 from setpoint_persistence import SetpointPersistence, PersistedSetpoints
 from metrics import MetricsTracker
+from alarms import HeatingProgress
 import limits
 
 logger = logging.getLogger(__name__)
@@ -76,6 +77,7 @@ class ControlState:
     
     # Calculated values
     hx_delta_t: Optional[float] = None  # Heat exchanger effectiveness
+    glycol_loop_delta_t: Optional[float] = None  # Supply - return: heat given to the slab
 
     # Remote (agent/API) write lockout - set from the touchscreen only
     remote_locked: bool = False
@@ -87,7 +89,8 @@ class ControlLogic:
     def __init__(self, sensor_manager: SensorManager, relay_manager: RelayManager,
                  setpoint_config: Dict, eco_config: Dict,
                  persistence: SetpointPersistence = None,
-                 sensor_max_age: float = 30.0):
+                 sensor_max_age: float = 30.0, manual_override_hours: float = 4.0,
+                 alarm_config: Dict = None):
         self.sensors = sensor_manager
         self.relays = relay_manager
         self.state = ControlState()
@@ -102,6 +105,19 @@ class ControlLogic:
         # older than sensor_max_age, then the sensor counts as failed.
         self.sensor_max_age = float(sensor_max_age)
         self._last_good: Dict[str, tuple] = {}
+
+        # Local ON/OFF overrides revert to AUTO after this many hours (0 = never)
+        self.manual_override_hours = float(manual_override_hours or 0)
+
+        # Not-warming alarms (reported by health.py, never change equipment)
+        alarm_config = alarm_config or {}
+        min_rise = alarm_config.get('min_rise_f', 2.0)
+        self._progress = {
+            'snowmelt': HeatingProgress(
+                alarm_config.get('snowmelt_not_warming_minutes', 120), min_rise),
+            'dhw': HeatingProgress(
+                alarm_config.get('dhw_not_warming_minutes', 30), min_rise),
+        }
 
         # Runtime metrics — database stored alongside the application files
         _db_path = str(Path(__file__).parent / 'runtime_metrics.db')
@@ -296,6 +312,7 @@ class ControlLogic:
             # Run control logic
             self._control_snowmelt()
             self._control_dhw()
+            self._check_progress()
 
             # Record runtime metrics for elapsed interval
             if self._last_update_time is not None:
@@ -315,6 +332,14 @@ class ControlLogic:
             # Notify listeners
             self._notify_state_change()
     
+    def _check_progress(self):
+        """Update the not-warming alarms"""
+        now = time.monotonic()
+        self._progress['snowmelt'].update(
+            self.state.snowmelt_state == SystemState.HEATING, self.state.glycol_return_temp, now)
+        self._progress['dhw'].update(
+            self.state.dhw_state == SystemState.HEATING, self.state.dhw_tank_temp, now)
+
     def _update_temperatures(self, readings: Dict[str, SensorReading]):
         """Update state with current temperatures.
 
@@ -339,7 +364,14 @@ class ControlLogic:
         self.state.hx_out_temp = get_temp('heat_exchanger_out')
         self.state.dhw_tank_temp = get_temp('dhw_tank')
         
-        # Calculate heat exchanger delta T
+        # Calculate glycol loop and heat exchanger delta T
+        if self.state.glycol_supply_temp is not None and self.state.glycol_return_temp is not None:
+            self.state.glycol_loop_delta_t = round(
+                self.state.glycol_supply_temp - self.state.glycol_return_temp, 2
+            )
+        else:
+            self.state.glycol_loop_delta_t = None
+
         if self.state.hx_in_temp is not None and self.state.hx_out_temp is not None:
             self.state.hx_delta_t = round(
                 self.state.hx_in_temp - self.state.hx_out_temp, 2
@@ -552,9 +584,14 @@ class ControlLogic:
 
     def set_equipment_mode(self, equipment_id: str, mode: EquipmentMode,
                            expires_at: Optional[datetime] = None, source: str = "local"):
-        """Set equipment operating mode (expires_at: auto-revert to AUTO)"""
+        """Set equipment operating mode (expires_at: auto-revert to AUTO).
+
+        Without expires_at, ON/OFF reverts after manual_override_hours.
+        """
         if self.relays.get_relay(equipment_id) is None:
             raise ValueError(f"Unknown equipment: {equipment_id}")
+        if expires_at is None and mode != EquipmentMode.AUTO and self.manual_override_hours > 0:
+            expires_at = datetime.now() + timedelta(hours=self.manual_override_hours)
         self.relays.set_mode(equipment_id, mode, expires_at=expires_at, source=source)
         logger.info(f"Equipment {equipment_id} mode set to {mode.value} by {source}")
         with self._state_lock:
@@ -590,6 +627,7 @@ class ControlLogic:
             'loop_error_count': self._loop_error_count,
             'last_loop_error': self._last_loop_error,
             'last_loop_error_time': self._last_loop_error_time,
+            'not_warming_minutes': {s: p.stalled_minutes for s, p in self._progress.items()},
             'expired_overrides': [
                 {'time': t, 'relay': r} for t, r in self._expired_overrides
             ],

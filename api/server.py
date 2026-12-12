@@ -320,7 +320,9 @@ class ApiServer:
                 'valid': reading.valid, 'error': reading.error,
                 'last_valid_time': d.get('last_valid_time'),
             }
-        return {'sensors': out, 'hx_delta_t': self.control.get_state().hx_delta_t}
+        state = self.control.get_state()
+        return {'sensors': out, 'hx_delta_t': state.hx_delta_t,
+                'glycol_loop_delta_t': state.glycol_loop_delta_t}
 
     def _get_relays(self, ctx: Ctx) -> Dict:
         return {'relays': {rid: relay_dict(st) for rid, st in self.relays.get_all_states().items()}}

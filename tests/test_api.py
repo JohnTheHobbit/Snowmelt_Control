@@ -190,12 +190,6 @@ class RelayOverrideTests(ApiTestBase):
         self.assertEqual(st.mode_source, 'override-expired')
         self.assertEqual(self.ctl.get_diagnostics()['expired_overrides'][-1]['relay'], 'dhw_pump')
 
-    def test_local_override_has_no_expiry(self):
-        self.ctl.set_equipment_mode('glycol_pump', EquipmentMode.ON)
-        self.ctl.update()
-        self.assertIsNone(self.ctl.relays.get_relay('glycol_pump').get_state().override_expires_at)
-        self.assertEqual(self.ctl.relays.get_relay('glycol_pump').get_state().mode, EquipmentMode.ON)
-
 
 class HealthAndDiagTests(ApiTestBase):
     def test_ok_then_sensor_fault(self):

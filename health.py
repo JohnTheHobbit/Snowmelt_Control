@@ -138,11 +138,21 @@ class HealthMonitor:
                     f"{system} is enabled but in ERROR (safe mode); critical sensor(s): "
                     f"{', '.join(CRITICAL_SENSORS[system])}", system=system)
 
+        # Heating without warming up
+        for system, label, where in (('snowmelt', 'Snowmelt', 'glycol return'),
+                                     ('dhw', 'DHW', 'tank')):
+            minutes = ctl['not_warming_minutes'][system]
+            if minutes is not None:
+                add('degraded', f'{system}_not_warming',
+                    f"{label} heating for {minutes} min but the {where} temperature is not rising. "
+                    f"Check pumps, water heaters and the sensor", system=system)
+
         # Manual overrides
         for rid, r in diag['relays'].items():
             if r['mode'] != 'auto':
                 msg = f"{r['name']} manually forced {r['mode'].upper()} by {r['mode_source']}"
-                msg += f" until {r['override_expires_at']}" if r['override_expires_at'] else " (no expiry)"
+                msg += f" until {r['override_expires_at'][11:16]}" if r['override_expires_at'] \
+                    else " (no expiry)"
                 add('degraded', 'manual_override', msg, relay=rid)
 
         # MQTT

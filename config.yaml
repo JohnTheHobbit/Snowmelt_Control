@@ -87,9 +87,21 @@ api:
   # tls_cert: "/home/pi/snowmelt_control/certs/api.crt"
   # tls_key:  "/home/pi/snowmelt_control/certs/api.key"
 
+# "Heating but not warming up" alarms. Alarm only: shown on the dashboard, in Home
+# Assistant and to agents; equipment is never changed. 0 minutes turns one off.
+alarms:
+  snowmelt_not_warming_minutes: 120   # glycol return; the slab warms slowly
+  dhw_not_warming_minutes: 30         # tank; normal cycles take a few minutes
+  min_rise_f: 2.0                     # rise that counts as warming up
+
+# Touchscreen
+gui:
+  idle_return_minutes: 5      # return to the Dashboard after this long without a touch (0 = never)
+
 # System Settings
 system:
   poll_interval: 5            # Sensor polling interval in seconds
   sensor_max_age_seconds: 30  # Use the last good reading this long, then safe mode
+  manual_override_hours: 4    # ON/OFF set at the touchscreen or in Home Assistant reverts to Auto (0 = never)
   log_level: "INFO"
   log_file: "/var/log/snowmelt/control.log"
