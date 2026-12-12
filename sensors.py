@@ -24,6 +24,11 @@ MAX_RESET_ATTEMPTS = 3         # max bus resets before giving up
 BUS_RESET_RECOVERY_WAIT = 5.0  # seconds to wait after kernel module reload
 MANUAL_RESET_COOLDOWN = 300.0  # min seconds between on-request (agent/API) bus resets
 
+# DS18B20 plausibility. 85.000 is the power-on value: the chip reports it, with a
+# valid CRC, when it was reset before finishing a conversion.
+POWER_ON_RAW = 85000
+MIN_VALID_C, MAX_VALID_C = -55.0, 125.0
+
 
 @dataclass
 class SensorReading:
@@ -34,6 +39,7 @@ class SensorReading:
     temperature_f: Optional[float]
     valid: bool
     error: Optional[str] = None
+    read_at: Optional[float] = None  # time.monotonic() of a valid read (immune to clock jumps)
 
 
 class TemperatureSensor:
@@ -88,7 +94,17 @@ class TemperatureSensor:
                     )
                 
                 temp_string = lines[1][equals_pos + 2:]
-                temp_c = float(temp_string) / 1000.0
+                raw = int(temp_string)
+                temp_c = raw / 1000.0
+                if raw == POWER_ON_RAW or not (MIN_VALID_C <= temp_c <= MAX_VALID_C):
+                    return SensorReading(
+                        address=self.address,
+                        name=self.name,
+                        temperature_c=None,
+                        temperature_f=None,
+                        valid=False,
+                        error=f"Implausible reading ({temp_c}°C)"
+                    )
                 temp_f = (temp_c * 9.0 / 5.0) + 32.0
                 
                 self._last_reading = SensorReading(
@@ -96,7 +112,8 @@ class TemperatureSensor:
                     name=self.name,
                     temperature_c=round(temp_c, 2),
                     temperature_f=round(temp_f, 2),
-                    valid=True
+                    valid=True,
+                    read_at=time.monotonic()
                 )
                 return self._last_reading
                 
@@ -126,6 +143,7 @@ class SensorManager:
         self._cached_readings: Dict[str, SensorReading] = {}
         self._lock = Lock()
         self._stop_event = Event()
+        self._first_cycle_done = Event()
         self._read_thread: Optional[Thread] = None
 
         # Self-healing state
@@ -206,6 +224,7 @@ class SensorManager:
                             st['total_failures'] += 1
                             st['last_error'] = reading.error
                             st['last_error_time'] = now
+                self._first_cycle_done.set()
 
                 # Self-healing: detect total sensor failure and attempt bus reset
                 total = len(new_readings)
@@ -251,6 +270,10 @@ class SensorManager:
 
             # Wait before next read cycle (sensors update slowly anyway)
             self._stop_event.wait(2.0)
+
+    def wait_ready(self, timeout: float) -> bool:
+        """Block until every sensor has been read once (or timeout)"""
+        return self._first_cycle_done.wait(timeout)
 
     def _do_bus_reset(self, reason: str):
         """Reset the 1-Wire bus and record it for diagnostics"""
@@ -407,6 +430,10 @@ class MockSensorManager:
             self._mock_temps[sensor_id] = default_temps.get(sensor_id, 70.0)
             logger.info(f"Initialized MOCK sensor: {config['name']}")
 
+    def wait_ready(self, timeout: float) -> bool:
+        """Mock readings are always available"""
+        return True
+
     def set_mock_temperature(self, sensor_id: str, temp_f: Optional[float]):
         """Set mock temperature for testing (None simulates a failed sensor)"""
         with self._lock:
@@ -461,7 +488,8 @@ class MockSensorManager:
                     name=sensor.name,
                     temperature_c=round(temp_c, 2),
                     temperature_f=round(temp_f, 2),
-                    valid=True
+                    valid=True,
+                    read_at=time.monotonic()
                 )
             return deepcopy(self._readings)
 

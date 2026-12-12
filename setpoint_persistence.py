@@ -31,6 +31,11 @@ class PersistedSetpoints:
     eco_start: str
     eco_end: str
     remote_locked: bool = False  # GUI lockout of agent/API writes
+    snowmelt_enabled: bool = False
+    dhw_enabled: bool = True
+    eco_enabled: bool = True
+    shutdown_timer_end: Optional[str] = None  # local ISO time, None = no timer
+    shutdown_timer_minutes: int = 0
 
     def to_dict(self) -> Dict:
         return asdict(self)
@@ -46,7 +51,12 @@ class PersistedSetpoints:
             eco_delta_t=float(data.get('eco_delta_t', 15.0)),
             eco_start=str(data.get('eco_start', '22:00')),
             eco_end=str(data.get('eco_end', '06:00')),
-            remote_locked=bool(data.get('remote_locked', False))
+            remote_locked=bool(data.get('remote_locked', False)),
+            snowmelt_enabled=bool(data.get('snowmelt_enabled', False)),
+            dhw_enabled=bool(data.get('dhw_enabled', True)),
+            eco_enabled=bool(data.get('eco_enabled', True)),
+            shutdown_timer_end=data.get('shutdown_timer_end') or None,
+            shutdown_timer_minutes=int(data.get('shutdown_timer_minutes') or 0)
         )
 
 
@@ -82,6 +92,11 @@ class SetpointPersistence:
             'eco_start': eco_schedule.get('start_time', '22:00'),
             'eco_end': eco_schedule.get('end_time', '06:00'),
             'remote_locked': False,
+            'snowmelt_enabled': False,
+            'dhw_enabled': True,
+            'eco_enabled': eco_schedule.get('enabled', True),
+            'shutdown_timer_end': None,
+            'shutdown_timer_minutes': 0,
         }
 
         # Try to load persisted state and merge

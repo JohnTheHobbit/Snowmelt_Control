@@ -90,5 +90,6 @@ api:
 # System Settings
 system:
   poll_interval: 5            # Sensor polling interval in seconds
+  sensor_max_age_seconds: 30  # Use the last good reading this long, then safe mode
   log_level: "INFO"
   log_file: "/var/log/snowmelt/control.log"

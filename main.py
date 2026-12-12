@@ -8,7 +8,9 @@ import sys
 import os
 import signal
 import logging
+import logging.handlers
 import argparse
+import socket
 import threading
 import time
 from pathlib import Path
@@ -39,6 +41,10 @@ shutdown_event = threading.Event()
 
 logger = logging.getLogger(__name__)
 
+LOG_MAX_BYTES = 5 * 1024 * 1024
+LOG_BACKUPS = 5
+SENSOR_READY_TIMEOUT = 15.0  # max seconds to wait for the first sensor readings
+
 
 def setup_logging(log_level: str, log_file: str = None):
     """Configure logging"""
@@ -50,7 +56,8 @@ def setup_logging(log_level: str, log_file: str = None):
         log_dir = os.path.dirname(log_file)
         if log_dir and not os.path.exists(log_dir):
             os.makedirs(log_dir, exist_ok=True)
-        handlers.append(logging.FileHandler(log_file))
+        handlers.append(logging.handlers.RotatingFileHandler(
+            log_file, maxBytes=LOG_MAX_BYTES, backupCount=LOG_BACKUPS))
     
     logging.basicConfig(
         level=level,
@@ -86,13 +93,32 @@ def signal_handler(signum, frame):
         app.quit()
 
 
+def sd_notify(message: str):
+    """Send a status message to systemd (no-op when not run by systemd)"""
+    address = os.environ.get('NOTIFY_SOCKET')
+    if not address:
+        return
+    if address.startswith('@'):
+        address = '\0' + address[1:]  # abstract socket
+    try:
+        with socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM) as s:
+            s.connect(address)
+            s.sendall(message.encode())
+    except OSError as e:
+        logger.warning(f"systemd notify failed: {e}")
+
+
 def control_loop(control: ControlLogic, interval: float):
-    """Background control loop"""
+    """Control loop. Pings the systemd watchdog only after a successful update,
+    so a hung or persistently failing loop gets the service restarted."""
+    if not control.sensors.wait_ready(SENSOR_READY_TIMEOUT):
+        logger.warning("No sensor readings yet - starting control anyway")
     logger.info("Control loop started")
     
     while not shutdown_event.is_set():
         try:
             control.update()
+            sd_notify('WATCHDOG=1')
         except Exception as e:
             logger.error(f"Error in control loop: {e}")
         
@@ -106,9 +132,7 @@ def run_headless(control: ControlLogic, mqtt: MQTTIntegration, interval: float):
     logger.info("Running in headless mode (no GUI)")
     
     try:
-        while not shutdown_event.is_set():
-            control.update()
-            shutdown_event.wait(interval)
+        control_loop(control, interval)
     except KeyboardInterrupt:
         logger.info("Keyboard interrupt received")
     finally:
@@ -212,6 +236,8 @@ def main():
     signal.signal(signal.SIGTERM, signal_handler)
     
     try:
+        system_config = config.get('system', {}) or {}
+
         # Initialize sensor manager (starts background read thread for real sensors)
         if args.mock_sensors:
             logger.info("Using mock sensors for testing")
@@ -231,7 +257,8 @@ def main():
             relay_manager=relay_manager,
             setpoint_config=config['setpoints'],
             eco_config=config['eco_schedule'],
-            persistence=persistence
+            persistence=persistence,
+            sensor_max_age=system_config.get('sensor_max_age_seconds', 30)
         )
         
         # Initialize MQTT integration

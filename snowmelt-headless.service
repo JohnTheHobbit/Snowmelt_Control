@@ -13,6 +13,9 @@ ExecStart=/home/pi/snowmelt_control/venv/bin/python /home/pi/snowmelt_control/ma
 ExecStop=/bin/kill -SIGTERM $MAINPID
 Restart=on-failure
 RestartSec=10
+# Restart if the control loop stops completing updates (pinged from main.py)
+WatchdogSec=60
+NotifyAccess=main
 StandardOutput=journal
 StandardError=journal
 

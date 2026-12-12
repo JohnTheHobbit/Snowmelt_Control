@@ -119,6 +119,9 @@ class HealthMonitor:
                 f"All sensors failing for {sen['consecutive_all_failures']} cycles")
         for sid, s in sen['sensors'].items():
             if not s['valid']:
+                # Same grace as the control loop, so one bad read is not an alert
+                if s['last_valid_time'] and now - s['last_valid_time'] <= self.control.sensor_max_age:
+                    continue
                 add('degraded', 'sensor_invalid', f"{s['name']} has no valid reading: {s['last_error']}",
                     sensor=sid)
             elif s['last_valid_time'] and now - s['last_valid_time'] > SENSOR_STALE_SECONDS:

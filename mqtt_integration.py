@@ -71,7 +71,10 @@ class MQTTIntegration:
             )
             
             logger.info(f"Connecting to MQTT broker {self.broker}:{self.port}")
-            self.client.connect(self.broker, self.port, keepalive=60)
+            # Async connect: the network thread keeps retrying, including when the
+            # broker is not up yet (e.g. everything rebooting after a power outage)
+            self.client.reconnect_delay_set(min_delay=1, max_delay=60)
+            self.client.connect_async(self.broker, self.port, keepalive=60)
             self.client.loop_start()
             
             # Start publish thread
@@ -88,6 +91,7 @@ class MQTTIntegration:
         self._last_connect_rc = rc
         if rc == 0:
             logger.info("Connected to MQTT broker")
+            self._last_states.clear()  # republish everything; the broker may have lost it
             self._connected = True
             self._last_connect_time = time.time()
             

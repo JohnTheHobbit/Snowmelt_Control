@@ -9,7 +9,7 @@ import urllib.request
 import urllib.error
 from datetime import datetime, timedelta
 
-from _stubs import make_control
+from _stubs import age_readings, make_control
 from api import ApiServer, AuditLog, TokenStore
 from api.auth import hash_token
 import health as health_mod
@@ -202,6 +202,7 @@ class HealthAndDiagTests(ApiTestBase):
         self.assertEqual(self.health.health()['status'], 'ok', self.health.health()['reasons'])
         self.ctl.set_dhw_enabled(True)
         self.ctl.sensors.set_mock_temperature('dhw_tank', None)
+        age_readings(self.ctl, 60)  # past the hold time for the last good reading
         self.ctl.update()
         h = self.health.health()
         self.assertEqual(h['status'], 'fault')

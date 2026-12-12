@@ -86,7 +86,8 @@ class ControlLogic:
 
     def __init__(self, sensor_manager: SensorManager, relay_manager: RelayManager,
                  setpoint_config: Dict, eco_config: Dict,
-                 persistence: SetpointPersistence = None):
+                 persistence: SetpointPersistence = None,
+                 sensor_max_age: float = 30.0):
         self.sensors = sensor_manager
         self.relays = relay_manager
         self.state = ControlState()
@@ -97,6 +98,10 @@ class ControlLogic:
         self._on_state_change: Optional[Callable] = None
         # Setpoint persistence
         self._persistence = persistence
+        # Last good (temperature, monotonic time) per sensor. Used until it is
+        # older than sensor_max_age, then the sensor counts as failed.
+        self.sensor_max_age = float(sensor_max_age)
+        self._last_good: Dict[str, tuple] = {}
 
         # Runtime metrics — database stored alongside the application files
         _db_path = str(Path(__file__).parent / 'runtime_metrics.db')
@@ -145,8 +150,11 @@ class ControlLogic:
             )
             self.state.eco_start = persisted.eco_start
             self.state.eco_end = persisted.eco_end
-            self.state.eco_enabled = eco_config.get('enabled', True)
+            self.state.eco_enabled = persisted.eco_enabled
             self.state.remote_locked = persisted.remote_locked
+            self.state.snowmelt_enabled = persisted.snowmelt_enabled
+            self.state.dhw_enabled = persisted.dhw_enabled
+            self._restore_shutdown_timer(persisted)
         else:
             # Fallback: load directly from config
             glycol = setpoint_config.get('glycol', {})
@@ -169,6 +177,23 @@ class ControlLogic:
             self.state.eco_start = eco_config.get('start_time', '22:00')
             self.state.eco_end = eco_config.get('end_time', '06:00')
 
+    def _restore_shutdown_timer(self, persisted: PersistedSetpoints):
+        """Resume a shutdown timer saved before a restart. A timer that ran out
+        meanwhile expires on the first control pass, before any pump starts."""
+        if not persisted.shutdown_timer_end:
+            return
+        try:
+            end = datetime.fromisoformat(str(persisted.shutdown_timer_end))
+        except ValueError:
+            # The time limit is lost, so do not resume without it
+            logger.error("Saved shutdown timer is unreadable - leaving snowmelt off")
+            self.state.snowmelt_enabled = False
+            return
+        self.state.shutdown_timer_end_time = end
+        self.state.shutdown_timer_duration_minutes = persisted.shutdown_timer_minutes
+        self.state.shutdown_timer_enabled = True
+        logger.info(f"Shutdown timer restored: ends {end:%Y-%m-%d %H:%M}")
+
     def _save_setpoints(self):
         """Save current setpoints to persistence (debounced)"""
         if self._persistence:
@@ -181,7 +206,15 @@ class ControlLogic:
                 eco_delta_t=self.state.eco_setpoints.delta_t,
                 eco_start=self.state.eco_start,
                 eco_end=self.state.eco_end,
-                remote_locked=self.state.remote_locked
+                remote_locked=self.state.remote_locked,
+                snowmelt_enabled=self.state.snowmelt_enabled,
+                dhw_enabled=self.state.dhw_enabled,
+                eco_enabled=self.state.eco_enabled,
+                shutdown_timer_end=(
+                    self.state.shutdown_timer_end_time.isoformat(timespec='seconds')
+                    if self.state.shutdown_timer_enabled and self.state.shutdown_timer_end_time
+                    else None),
+                shutdown_timer_minutes=self.state.shutdown_timer_duration_minutes
             )
             self._persistence.save(setpoints)
 
@@ -228,6 +261,7 @@ class ControlLogic:
             self.state.shutdown_timer_enabled = False
             self.state.shutdown_timer_end_time = None
             self.state.shutdown_timer_duration_minutes = 0
+            self._save_setpoints()
 
     def update(self):
         """Main control loop update - call periodically"""
@@ -282,12 +316,22 @@ class ControlLogic:
             self._notify_state_change()
     
     def _update_temperatures(self, readings: Dict[str, SensorReading]):
-        """Update state with current temperatures"""
+        """Update state with current temperatures.
+
+        A failed read keeps the last good value for up to sensor_max_age, so one
+        bad read does not stop a heating cycle. The age check also catches a
+        hung sensor thread, whose cached readings still look valid.
+        """
+        now = time.monotonic()
+
         def get_temp(sensor_id: str) -> Optional[float]:
             reading = readings.get(sensor_id)
-            if reading and reading.valid:
-                return reading.temperature_f
-            return None
+            if reading and reading.valid and reading.read_at is not None:
+                self._last_good[sensor_id] = (reading.temperature_f, reading.read_at)
+            temp, read_at = self._last_good.get(sensor_id, (None, None))
+            if read_at is None or now - read_at > self.sensor_max_age:
+                return None
+            return temp
         
         self.state.glycol_return_temp = get_temp('glycol_return')
         self.state.glycol_supply_temp = get_temp('glycol_supply')
@@ -416,6 +460,7 @@ class ControlLogic:
         with self._state_lock:
             self.state.snowmelt_enabled = enabled
             logger.info(f"Snowmelt system {'enabled' if enabled else 'disabled'}")
+            self._save_setpoints()
             self._notify_state_change()
 
     def set_dhw_enabled(self, enabled: bool):
@@ -423,6 +468,7 @@ class ControlLogic:
         with self._state_lock:
             self.state.dhw_enabled = enabled
             logger.info(f"DHW system {'enabled' if enabled else 'disabled'}")
+            self._save_setpoints()
             self._notify_state_change()
 
     def set_glycol_setpoints(self, high_temp: float, delta_t: float):
@@ -471,6 +517,7 @@ class ControlLogic:
         with self._state_lock:
             self.state.eco_enabled = enabled
             logger.info(f"Eco mode {'enabled' if enabled else 'disabled'}")
+            self._save_setpoints()
             self._notify_state_change()
 
     def start_shutdown_timer(self, hours: int, minutes: int):
@@ -483,6 +530,7 @@ class ControlLogic:
             self.state.shutdown_timer_end_time = datetime.now() + timedelta(minutes=total_minutes)
             self.state.shutdown_timer_enabled = True
             logger.info(f"Shutdown timer started: {hours}h {minutes}m")
+            self._save_setpoints()
             self._notify_state_change()
 
     def cancel_shutdown_timer(self):
@@ -492,6 +540,7 @@ class ControlLogic:
             self.state.shutdown_timer_end_time = None
             self.state.shutdown_timer_duration_minutes = 0
             logger.info("Shutdown timer cancelled")
+            self._save_setpoints()
             self._notify_state_change()
 
     def get_shutdown_timer_remaining(self) -> Optional[int]:

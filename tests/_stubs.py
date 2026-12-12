@@ -41,7 +41,7 @@ import yaml  # noqa: E402
 CONFIG = yaml.safe_load((PROJECT_DIR / 'config.yaml').read_text(encoding='utf-8'))
 
 
-def make_control(tmpdir: str = None):
+def make_control(tmpdir: str = None, persistence=None, **kwargs):
     """Build ControlLogic with mock sensors, mock GPIO and a temp metrics DB."""
     import control as control_mod
     from sensors import MockSensorManager
@@ -56,7 +56,12 @@ def make_control(tmpdir: str = None):
     control_mod.__file__ = str(Path(tmpdir) / 'control.py')
     try:
         ctl = ControlLogic(sensors, relays, CONFIG['setpoints'],
-                           CONFIG['eco_schedule'], persistence=None)
+                           CONFIG['eco_schedule'], persistence=persistence, **kwargs)
     finally:
         control_mod.__file__ = orig_file
     return ctl
+
+
+def age_readings(ctl, seconds: float):
+    """Pretend the last good sensor readings were taken `seconds` earlier."""
+    ctl._last_good = {k: (temp, at - seconds) for k, (temp, at) in ctl._last_good.items()}
