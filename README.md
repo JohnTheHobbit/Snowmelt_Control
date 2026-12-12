@@ -26,10 +26,13 @@ This control system manages:
 
 ### Control Logic
 - Equipment operates in three modes: **Auto**, **On**, **Off**
-- Auto mode follows system logic; On/Off provides manual override
+- Auto mode follows system logic; On/Off provides manual override. An override returns to Auto after 4 hours (`system.manual_override_hours`)
 - Temperature-based control with high setpoint and delta T (differential)
 - **Shutdown Delay Timer**: Schedule automatic snowmelt shutdown (15-min increments, up to 24 hours)
-- **Setpoint Persistence**: User-modified setpoints are saved to disk and survive reboots (debounced to minimize SD card writes)
+- **Setpoint Persistence**: User-modified setpoints, system on/off settings and a running shutdown timer are saved to disk and survive reboots (debounced to minimize SD card writes)
+- **Sensor fault handling**: A failed read uses the last good value for up to 30 seconds (`system.sensor_max_age_seconds`), then the affected system stops heating until the sensor recovers
+- **Not-warming alarm**: Reports a system that has been heating for a long time without its temperature rising (`alarms:` in config.yaml). Alarm only; equipment is not changed
+- **Watchdog**: systemd restarts the service if the control loop stops completing updates for 60 seconds
 - **1-Wire Self-Healing**: Automatic detection and recovery from 1-Wire bus failures — if all sensors become unresponsive, the system reloads kernel modules to restore communication without requiring a manual restart
 - **Runtime Metrics**: Tracks equipment operating hours (enabled time, heating time, bypass/idle time) for the current session, last 30 days, and calendar year — stored in a local SQLite database
 
@@ -76,6 +79,10 @@ This control system manages:
 ├── gui.py                  # PyQt5 touchscreen interface
 ├── setpoint_persistence.py # Saves/loads setpoints to survive reboots
 ├── metrics.py              # Runtime metrics tracking (SQLite)
+├── health.py               # Health status: ok / degraded / fault with reasons
+├── alarms.py               # Not-warming alarm
+├── limits.py               # Hard setpoint limits for every interface
+├── docs/                   # Requirements for the Home Assistant storm automation
 ├── config.yaml             # Main configuration file
 ├── secrets.yaml            # MQTT credentials (not in git)
 ├── setpoints_state.yaml    # Persisted setpoints (auto-generated, not in git)
@@ -91,7 +98,7 @@ This control system manages:
 └── venv/                   # Python virtual environment (created during install)
 
 /var/log/snowmelt/
-└── control.log             # Application log file
+└── control.log             # Application log file (rotated: 5 MB x 5)
 
 /etc/systemd/system/
 ├── snowmelt.service        # Installed service file
@@ -504,11 +511,15 @@ The system automatically creates these Home Assistant entities via MQTT discover
 - `sensor.snowmelt_heat_exchanger_out`
 - `sensor.snowmelt_dhw_tank_temperature`
 - `sensor.snowmelt_heat_exchanger_delta_t`
+- `sensor.snowmelt_glycol_loop_delta_t` (supply − return)
 - `sensor.snowmelt_snowmelt_state`
 - `sensor.snowmelt_dhw_state`
 - `sensor.snowmelt_eco_mode_active`
+- `sensor.snowmelt_health` (ok / degraded / fault, with the reasons as attributes)
+- `sensor.snowmelt_shutdown_timer_end`
 
-**Binary Sensors (Equipment State):**
+**Binary Sensors (Equipment State and Problem):**
+- `binary_sensor.snowmelt_problem` (on when health is not ok; use it for phone alerts)
 - `binary_sensor.snowmelt_glycol_pump_state`
 - `binary_sensor.snowmelt_primary_pump_state`
 - `binary_sensor.snowmelt_bypass_valve_state`
@@ -532,8 +543,13 @@ The system automatically creates these Home Assistant entities via MQTT discover
 - `number.snowmelt_dhw_delta_t`
 - `number.snowmelt_eco_high_setpoint`
 - `number.snowmelt_eco_delta_t`
+- `number.snowmelt_shutdown_timer` (minutes until snowmelt turns off; 0 cancels)
 
 Setpoint changes from Home Assistant are checked against the same hard limits as the touchscreen (see `limits.py` / `limits:` in config.yaml). Out-of-range values are rejected and logged, and the entity reverts to the actual value.
+
+Entity IDs can differ between Home Assistant installations; check the device page for yours.
+
+**Storm automation:** turning snowmelt on ahead of forecast snow is built in Home Assistant, not here. [docs/home-assistant-storm-automation.md](docs/home-assistant-storm-automation.md) lists what it needs to do.
 
 ---
 
@@ -585,13 +601,14 @@ The API does not start if no tokens are configured. Disable it with `api.enabled
 
 ## GUI Features
 
-The touchscreen GUI (1024x600) provides four tabs:
+The touchscreen GUI (1024x600) provides four tabs. It returns to the Dashboard after 5 minutes without a touch, and cancels an open restart or shutdown confirmation (`gui.idle_return_minutes` in config.yaml; 0 turns this off).
 
 ### Dashboard Tab
 - **System Enable Buttons**: Toggle Snowmelt, DHW, and Eco Mode on/off
 - **Shutdown Delay Timer**: Set a countdown timer (15-min increments) to automatically disable the snowmelt system
 - **Status Indicators**: Shows current state of each system (Idle, Heating, Bypass, Error)
-- **Temperature Displays**: Grouped logically by Glycol Loop, Heat Exchanger (with ΔT), and DHW Tank
+- **Temperature Displays**: Grouped logically by Glycol Loop (with ΔT), Heat Exchanger (with ΔT), and DHW Tank
+- **Alert Banner**: Shows the most serious current problem in plain words; hidden when all is well
 - **Connectivity Status**: MQTT and Network connection indicators in the bottom status bar
 - **Clock Display**: Current time and date
 
@@ -599,6 +616,8 @@ The touchscreen GUI (1024x600) provides four tabs:
 - Individual control for each piece of equipment (pumps, valves)
 - Three modes per device: **Auto** (follows control logic), **On** (manual override), **Off** (manual override)
 - Real-time status indicators showing equipment state
+- A manual setting shows when it returns to Auto. Tapping the mode again restarts the 4 hours
+- **Before servicing a pump, cut its power at the breaker.** Off is not a safety lockout: it also returns to Auto after 4 hours
 
 ### Settings Tab
 - **Setpoint Configuration**: Adjust high temperature and delta T for Glycol, DHW, and Eco Mode
@@ -616,7 +635,7 @@ The touchscreen GUI (1024x600) provides four tabs:
 ### Key Features
 - **Non-blocking sensor reads**: Background thread reads sensors asynchronously, preventing GUI freezes
 - **1-Wire bus self-healing**: Automatically detects total sensor failure and reloads kernel modules (`w1_therm`, `w1_gpio`) to recover — up to 3 attempts before requiring manual intervention
-- **Setpoint Persistence**: Modified setpoints are automatically saved to `setpoints_state.yaml` and restored on restart
+- **Setpoint Persistence**: Modified setpoints, system on/off settings and a running shutdown timer are automatically saved to `setpoints_state.yaml` and restored on restart. If the timer ran out while the Pi was off, snowmelt stays off
 - **Runtime Metrics**: Equipment operating hours tracked in SQLite, visible in the Metrics tab
 - **Touch-optimized controls**: Large +/- buttons for setpoint adjustment
 - Press **ESC** key to exit the application

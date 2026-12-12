@@ -25,7 +25,7 @@ A Raspberry Pi controls two independent hydronic systems. Temperatures are °F, 
 - When tank ≥ high, the pump stops (**idle**).
 - During the eco window (`eco_start`–`eco_end`), the eco setpoints replace the DHW setpoints.
 
-**Safe mode (state `error`):** if a system's control sensor fails, that system stops heating. The glycol pump keeps running for snowmelt. Heating resumes when the sensor recovers.
+**Safe mode (state `error`):** if a system's control sensor has no good reading for 30 seconds (shorter gaps use the last good value), that system stops heating. The glycol pump keeps running for snowmelt. Heating resumes when the sensor recovers.
 
 ## Roles
 
@@ -60,11 +60,12 @@ Your token determines which tools you have.
 | `snowmelt_error` / `dhw_error` | System in safe mode (critical sensor lost) | Fix the sensor issue first. The system recovers automatically. |
 | `control_loop_stale` / `control_loop_not_running` | Control software is hung | `tail_logs level=ERROR`. A maintainer may `restart_service`. Escalate if it recurs. |
 | `control_loop_errors` | Recent exception in the loop | Run `tail_logs level=ERROR` and report the traceback. |
-| `manual_override` | A relay was forced on or off | Check `get_relays` for `mode_source` and expiry, and `get_audit` for who set it. Overrides with no expiry were set at the touchscreen or Home Assistant, so ask before changing them. |
+| `manual_override` | A relay was forced on or off | Check `get_relays` for `mode_source` and expiry, and `get_audit` for who set it. `touchscreen` or `home-assistant` means a person set it, so ask before changing it. Those return to auto after 4 hours. |
+| `snowmelt_not_warming` / `dhw_not_warming` | Heating for a long time (snowmelt 2 h, DHW 30 min) without a 2 °F rise | Alarm only; the system keeps running. Check `get_relays` (pump and valve energized?) and `hx_delta_t` (near 0 means no hot-water flow). If both look normal, suspect the water heaters or a loose sensor. A very cold slab can also cause this. Escalate for hardware checks. |
 | `mqtt_disconnected` | Home Assistant link down | The controller still runs locally. Check `get_diagnostics.mqtt`, then check the broker. |
 | `cpu_hot` / `disk_low` | Pi host problem | Report it. Not fixable via the API. |
 
 **Performance questions:**
 - **Heat exchanger ΔT** (`hx_delta_t`, HX in − HX out): near 0 while snowmelt is heating suggests no hot-water flow. Possible causes are the primary pump, the tankless heaters, or the valve.
-- **Glycol supply vs return**: during heating, supply should run above return.
+- **Glycol loop ΔT** (`glycol_loop_delta_t`, supply − return): during heating, supply should run above return. Near 0 suggests no heat is reaching the glycol.
 - **DHW pump cycling**: compare `get_metrics.dhw` cycles and average run per cycle over today, 7 days and 30 days. Many short cycles suggest a ΔT setting that is too small.
